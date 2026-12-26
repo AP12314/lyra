@@ -2852,4 +2852,61 @@ mod tests {
             stops_before + 1
         );
     }
+
+    #[test]
+    fn a_play_button_says_why_nothing_plays() {
+        for offline in [false, true] {
+            let mut app = player();
+            app.offline_mode = offline;
+            app.play_album(
+                if offline { "album-0" } else { "no-such-album" },
+                Start::Play,
+            );
+            assert!(app.toast.is_some() && app.pending_play.is_none());
+        }
+    }
+
+    #[test]
+    fn a_music_video_opens_in_the_browser_and_leaves_the_music_playing() {
+        let mut app = player();
+        app.play_album("album-0", Start::Play);
+        let playing = app.queue.current().unwrap().id.clone();
+        let video = Track {
+            id: "77".into(),
+            title: "A video".into(),
+            is_music_video: true,
+            ..Default::default()
+        };
+        app.open_item(&lyra_core::Item::Track(video), String::new());
+        assert_eq!(app.queue.current().unwrap().id, playing);
+        assert!(app.open_link.unwrap().contains("77"));
+    }
+
+    #[test]
+    fn play_on_a_playlist_follows_what_the_page_shows() {
+        let mut app = player();
+        let tracks = ["c", "a", "b"].map(|id| Track {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        });
+        let playlist = lyra_core::Playlist {
+            id: "p.x".into(),
+            title: "X".into(),
+            is_library: true,
+            tracks: tracks.to_vec(),
+            ..Default::default()
+        };
+        app.playlists.insert("p.x".into(), Load::Ready(playlist));
+        app.go(Page::Playlist("p.x".into()));
+        app.playlist_filter = rune::TextEdit::new("a");
+        let view = crate::ui::view;
+        let mut rt = rune::Runtime::new(app, view, (1280.0, 800.0), rune::Env::default());
+        rt.frame(0.0);
+        rt.frame(0.3);
+        rt.click("hero-play");
+        rt.frame(0.1);
+        assert_eq!(rt.state.queue.track_ids(), ["a"]);
+        assert_eq!(rt.state.current_row_key().as_deref(), Some("a-0"));
+    }
 }
