@@ -122,29 +122,6 @@ pub(crate) fn retry<T>(what: &str, mut f: impl FnMut() -> Result<T>) -> Result<T
     }
 }
 
-fn parse_ureq_proxy(url: &str, no_proxy: &[String]) -> Option<ureq::Proxy> {
-    let base = ureq::Proxy::new(url).ok()?;
-    if no_proxy.is_empty() {
-        return Some(base);
-    }
-    let mut builder = ureq::Proxy::builder(base.protocol())
-        .host(base.host())
-        .port(base.port())
-        .resolve_target(base.resolve_target());
-    if let Some(user) = base.username() {
-        builder = builder.username(user);
-        if let Some(pass) = base.password() {
-            builder = builder.password(pass);
-        }
-    } else if let Some(pass) = base.password() {
-        builder = builder.username("").password(pass);
-    }
-    for entry in no_proxy {
-        builder = builder.no_proxy(entry);
-    }
-    builder.build().ok()
-}
-
 fn reject_invalid_proxy(
     _req: ureq::http::Request<ureq::SendBody>,
     _next: ureq::middleware::MiddlewareNext,
@@ -194,7 +171,9 @@ fn agent_with_proxy(outcome: lyra_core::proxy::EnvProxyOutcome<ureq::Proxy>) -> 
 /// No global timeout: media bodies stream for minutes. Each socket read has
 /// its own deadline so a stalled body can be retried from the last byte read.
 pub fn agent() -> ureq::Agent {
-    agent_with_proxy(lyra_core::proxy::resolve_env_with(parse_ureq_proxy))
+    agent_with_proxy(lyra_core::proxy::resolve_env_with(
+        lyra_core::proxy::parse_ureq_proxy,
+    ))
 }
 
 #[cfg(test)]
@@ -217,7 +196,7 @@ mod tests {
 
         let outcome = lyra_core::proxy::resolve_with(
             |key| (key == "HTTPS_PROXY").then(|| "ftp://invalid-proxy:8080".to_owned()),
-            parse_ureq_proxy,
+            lyra_core::proxy::parse_ureq_proxy,
         );
         assert!(matches!(
             outcome,

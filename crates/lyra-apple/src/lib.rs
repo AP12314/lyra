@@ -1996,43 +1996,9 @@ fn lyric_failure_blocks_fallback(err: &lyra_core::Error) -> bool {
     )
 }
 
-fn parse_ureq_proxy(url: &str, no_proxy: &[String]) -> Option<ureq::Proxy> {
-    let base = ureq::Proxy::new(url).ok()?;
-    if no_proxy.is_empty() {
-        return Some(base);
-    }
-    let mut builder = ureq::Proxy::builder(base.protocol())
-        .host(base.host())
-        .port(base.port())
-        .resolve_target(base.resolve_target());
-    if let Some(user) = base.username() {
-        builder = builder.username(user);
-        if let Some(pass) = base.password() {
-            builder = builder.password(pass);
-        }
-    } else if let Some(pass) = base.password() {
-        builder = builder.username("").password(pass);
-    }
-    for entry in no_proxy {
-        builder = builder.no_proxy(entry);
-    }
-    builder.build().ok()
-}
-
-fn env_proxy() -> Option<ureq::Proxy> {
-    match lyra_core::proxy::resolve_env_with(parse_ureq_proxy) {
-        lyra_core::proxy::EnvProxyOutcome::Proxy(resolved) => Some(resolved.proxy),
-        lyra_core::proxy::EnvProxyOutcome::Invalid { source_var } => {
-            log::warn!("ignoring invalid proxy URL in {source_var}");
-            None
-        }
-        lyra_core::proxy::EnvProxyOutcome::None => None,
-    }
-}
-
 pub(crate) fn agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
-        .proxy(env_proxy())
+        .proxy(lyra_core::proxy::env_proxy())
         .max_idle_connections(32)
         .max_idle_connections_per_host(8)
         .max_idle_age(MAX_IDLE)

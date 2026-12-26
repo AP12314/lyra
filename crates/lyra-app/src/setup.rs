@@ -89,33 +89,10 @@ impl Progress {
     }
 }
 
-pub(crate) fn parse_ureq_proxy(url: &str, no_proxy: &[String]) -> Option<ureq::Proxy> {
-    let base = ureq::Proxy::new(url).ok()?;
-    if no_proxy.is_empty() {
-        return Some(base);
-    }
-    let mut builder = ureq::Proxy::builder(base.protocol())
-        .host(base.host())
-        .port(base.port())
-        .resolve_target(base.resolve_target());
-    if let Some(user) = base.username() {
-        builder = builder.username(user);
-        if let Some(pass) = base.password() {
-            builder = builder.password(pass);
-        }
-    } else if let Some(pass) = base.password() {
-        builder = builder.username("").password(pass);
-    }
-    for entry in no_proxy {
-        builder = builder.no_proxy(entry);
-    }
-    builder.build().ok()
-}
-
 pub(crate) fn resolve_proxy_with(
     get_env: impl Fn(&str) -> Option<String>,
 ) -> EnvProxyOutcome<ureq::Proxy> {
-    lyra_core::proxy::resolve_with(get_env, parse_ureq_proxy)
+    lyra_core::proxy::resolve_with(get_env, lyra_core::proxy::parse_ureq_proxy)
 }
 
 fn env_proxy_outcome() -> &'static EnvProxyOutcome<ureq::Proxy> {

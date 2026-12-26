@@ -175,6 +175,42 @@ pub fn resolve_env_with<P>(parse: impl FnMut(&str, &[String]) -> Option<P>) -> E
     resolve_with(|key| std::env::var(key).ok(), parse)
 }
 
+/// The parser for `ureq`, which every HTTP client of Lyra is built on.
+pub fn parse_ureq_proxy(url: &str, no_proxy: &[String]) -> Option<ureq::Proxy> {
+    let base = ureq::Proxy::new(url).ok()?;
+    if no_proxy.is_empty() {
+        return Some(base);
+    }
+    let mut builder = ureq::Proxy::builder(base.protocol())
+        .host(base.host())
+        .port(base.port())
+        .resolve_target(base.resolve_target());
+    if let Some(user) = base.username() {
+        builder = builder.username(user);
+        if let Some(pass) = base.password() {
+            builder = builder.password(pass);
+        }
+    } else if let Some(pass) = base.password() {
+        builder = builder.username("").password(pass);
+    }
+    for entry in no_proxy {
+        builder = builder.no_proxy(entry);
+    }
+    builder.build().ok()
+}
+
+/// The proxy set in the environment, for a client that connects directly when it is invalid.
+pub fn env_proxy() -> Option<ureq::Proxy> {
+    match resolve_env_with(parse_ureq_proxy) {
+        EnvProxyOutcome::Proxy(resolved) => Some(resolved.proxy),
+        EnvProxyOutcome::Invalid { source_var } => {
+            log::warn!("ignoring invalid proxy URL in {source_var}");
+            None
+        }
+        EnvProxyOutcome::None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
