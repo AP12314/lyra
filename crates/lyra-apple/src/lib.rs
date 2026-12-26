@@ -294,12 +294,14 @@ fn lru_put<V>(
     });
 }
 
+type TokenListener = Box<dyn Fn(&str) + Send + Sync>;
+
 struct Inner {
     agent: ureq::Agent,
     creds: Mutex<CredsState>,
     /// Apple refused the signed-in session; the next credentials clear this.
     session_ended: AtomicBool,
-    on_token_renewed: OnceLock<Box<dyn Fn(&str) + Send + Sync>>,
+    on_token_renewed: OnceLock<TokenListener>,
     /// The web token a test's Apple gives next; without one it gives the same again.
     #[cfg(test)]
     next_token: Mutex<Option<String>>,
@@ -627,16 +629,6 @@ impl AppleMusic {
             tell(&jwt);
         }
         Ok(Some(headers))
-    }
-
-    #[cfg(test)]
-    fn developer_token(&self) -> lyra_core::Result<String> {
-        let headers = self.auth_headers(false)?;
-        Ok(headers
-            .authorization
-            .strip_prefix("Bearer ")
-            .unwrap_or(&headers.authorization)
-            .to_string())
     }
 
     /// Ends the session Apple refused. False when another one has replaced it since the
