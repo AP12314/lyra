@@ -66,6 +66,9 @@ fn main() {
     let extra = rune::extra_args();
     let mock =
         extra.iter().any(|a| a == "--mock") || (headless && !extra.iter().any(|a| a == "--real"));
+    if !headless && !mock && !rune::single_instance(&instance_id()) {
+        return;
+    }
     let saved = if headless {
         app::Saved::default()
     } else {
@@ -131,6 +134,13 @@ fn main() {
         .color_scheme(initial_scheme)
         .on_placement(on_placement)
         .on_focus(on_focus)
+        // A second launch. Rune shows a hidden window; one that is only covered needs this.
+        .on_reopen(|s, _, _| {
+            if let Some(window) = &s.window_handle {
+                window.focus();
+            }
+            false
+        })
         // Covers handle.quit(), tx.quit() and the last window closing before _exit.
         .on_quit(|s, _| s.close_history())
         .menu_item(
@@ -201,6 +211,16 @@ fn main() {
     if code != 0 {
         std::process::exit(code);
     }
+}
+
+/// Lyra writes its settings and history as whole files, so only one process may own a settings
+/// folder. A second launch shows the first one's window. A copy with its own `XDG_CONFIG_HOME`
+/// runs beside it, for testing: give it its own `XDG_STATE_HOME` too, where the history is.
+fn instance_id() -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    dirs::config_dir().hash(&mut hasher);
+    format!("{}-{:016x}", lyra_core::DESKTOP_ID, hasher.finish())
 }
 
 fn setup(s: &mut Lyra, waker: rune::Waker) {
