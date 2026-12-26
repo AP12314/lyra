@@ -42,6 +42,8 @@ const RECENT_KEY: Duration = Duration::from_secs(60 * 60);
 /// The shortest time between two requests for an offline slot. Short enough for the last try of
 /// [`crate::FairPlay::save_key`] to ask again: right after a sign-in the first can be too early.
 const SLOT_RETRY: Duration = Duration::from_secs(3);
+/// What Apple's code returns for a sample whose key has run out: "lease duration has expired".
+const KEY_EXPIRED: c_int = -42_656;
 const KEY_SERVER: &CStr = c"https://play.itunes.apple.com/WebObjects/MZPlay.woa/music/fps";
 const BUNDLE_VERSION: &CStr = c"Music/4.9 Android/10 model/Samsung S9 build/7663313 (dt:66)";
 
@@ -978,8 +980,8 @@ impl Client {
         ctx.map(|c| (c, epoch))
     }
 
-    /// Decrypts the whole 16-byte blocks of `data` in place. Err(true) when a lease refresh
-    /// freed the context since `epoch`.
+    /// Decrypts the whole 16-byte blocks of `data` in place. Err(true) when the key has to be
+    /// opened again: it expired, or a lease refresh freed the context since `epoch`.
     pub fn decrypt(&self, handle: usize, epoch: u32, data: &mut [u8]) -> Result<(), bool> {
         let whole = data.len() & !0xf;
         if whole == 0 {
@@ -1023,7 +1025,20 @@ impl Client {
         // The guard also makes this thread one that Android code can run on.
         #[cfg(windows)]
         let rc = call("decrypt", &mut decrypt).map_err(|_| false)?;
-        check_decrypt_rc(rc, whole)
+        match rc {
+            0 => Ok(()),
+            // Apple reports this nowhere else, and every song starts with the prefetch key: kept,
+            // it would fail them all. Opening a key again renews the lease and all keys.
+            KEY_EXPIRED if !self.is_offline() => {
+                log::info!("FairPlay key expired; renewing the lease");
+                recovery::lease_ended_again();
+                Err(true)
+            }
+            _ => {
+                log::warn!("FairPlay decrypt_sample failed (rc={rc}, {whole} bytes)");
+                Err(false)
+            }
+        }
     }
 
     /// The device-authenticated HLS master playlist URL for `adam`. For a song without one, the
@@ -1155,6 +1170,8 @@ impl Client {
     /// `refresh` with `calls` held.
     fn reset_session(&self) -> bool {
         let a = self.apple;
+        // This renews it. An end reported from here on is a new one.
+        recovery::take_lease_lost();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         let yes: u8 = 1;
         let reset = call("lease refresh", || {
@@ -1255,14 +1272,6 @@ fn from_hex(hex: &str) -> Option<Vec<u8>> {
 fn is_playlist(url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or_default();
     path.ends_with(".m3u8")
-}
-
-fn check_decrypt_rc(rc: i64, whole: usize) -> Result<(), bool> {
-    if rc != 0 {
-        log::warn!("FairPlay decrypt_sample failed (rc={rc}, {whole} bytes)");
-        return Err(false);
-    }
-    Ok(())
 }
 
 /// The 9 slash-separated device fields, as C strings.
@@ -1890,10 +1899,162 @@ mod tests {
         assert!(!is_playlist(""));
     }
 
-    #[test]
-    fn decrypt_sample_nonzero_return_code_fails_instead_of_succeeding() {
-        assert_eq!(check_decrypt_rc(0, 64), Ok(()));
-        assert_eq!(check_decrypt_rc(-42_803, 64), Err(false));
-        assert_eq!(check_decrypt_rc(1, 16), Err(false));
+    #[cfg(target_arch = "x86_64")]
+    mod expired_key {
+        use super::*;
+        use crate::tests::{TempDir, serial};
+        use std::sync::atomic::{AtomicI32, AtomicUsize};
+
+        static LEASE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+        static DECRYPT_RC: AtomicI32 = AtomicI32::new(0);
+
+        unsafe extern "sysv64" fn lease_auto(_: P, _: *const u8) {}
+        unsafe extern "sysv64" fn lease_request(_: P, _: *const u8) {
+            LEASE_REQUESTS.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe extern "sysv64" fn foothill_reset(_: P) {}
+        type Str = *const StdString<'static>;
+        #[allow(clippy::too_many_arguments)]
+        unsafe extern "sysv64" fn persistent_key(
+            out: *mut SharedPtr,
+            _: P,
+            _: Str,
+            _: Str,
+            _: Str,
+            _: Str,
+            _: Str,
+            _: Str,
+            _: Str,
+            _: Str,
+        ) {
+            let key = Box::into_raw(Box::new(StdString::new())).cast();
+            // SAFETY: the caller's out slot.
+            unsafe {
+                *out = SharedPtr {
+                    obj: key,
+                    ctrl: key,
+                }
+            };
+        }
+        unsafe extern "sysv64" fn key_is_offline(_: P) -> u8 {
+            0
+        }
+        unsafe extern "sysv64" fn decrypt_context(
+            out: *mut SharedPtr,
+            _: P,
+            _: P,
+            _: *const c_int,
+            _: *const u8,
+        ) {
+            let obj = ptr::dangling_mut::<u64>().cast();
+            // SAFETY: the caller's out slot.
+            unsafe { *out = SharedPtr { obj, ctrl: obj } };
+        }
+        /// A slot that holds a new key context.
+        unsafe extern "sysv64" fn context_kd(_: P) -> *const P {
+            let kd: P = ptr::dangling_mut::<u64>().cast();
+            let slot: P = Box::into_raw(Box::new(kd)).cast();
+            Box::into_raw(Box::new(slot))
+        }
+        unsafe extern "sysv64" fn decrypt_sample(
+            _: P,
+            _: u32,
+            _: *mut u8,
+            _: *mut u8,
+            _: usize,
+        ) -> c_int {
+            DECRYPT_RC.load(Ordering::SeqCst)
+        }
+
+        fn playing(dir: &TempDir) -> Client {
+            #[cfg(windows)]
+            lyra_bionic::init().unwrap();
+            recovery::reset();
+            LEASE_REQUESTS.store(0, Ordering::SeqCst);
+            DECRYPT_RC.store(0, Ordering::SeqCst);
+            let mut apple = Apple::fake();
+            apple.lease_refresh_automatically = lease_auto;
+            apple.lease_request = lease_request;
+            apple.foothill_reset = foothill_reset;
+            apple.foothill_persistent_key = persistent_key;
+            apple.key_is_offline = key_is_offline;
+            apple.foothill_decrypt_context = decrypt_context;
+            apple.context_kd = context_kd;
+            apple.decrypt_sample = decrypt_sample;
+            Client {
+                apple: Box::leak(Box::new(apple)),
+                req_ctx: SharedPtr::NULL,
+                guid: SharedPtr::NULL,
+                lease: ptr::null_mut(),
+                foothill: ptr::null_mut(),
+                base_dir: dir.0.clone(),
+                download_method: AtomicBool::new(false),
+                offline_mode: AtomicBool::new(false),
+                lease_requested: AtomicBool::new(true),
+                prefetch: Mutex::default(),
+                made_keys: Mutex::default(),
+                slot_asked: Mutex::default(),
+                calls: Mutex::default(),
+                epoch: AtomicU32::new(0),
+                tokens: Mutex::default(),
+                tokens_saved: AtomicBool::new(false),
+            }
+        }
+
+        #[test]
+        fn is_renewed_with_the_lease_when_it_is_opened_again() {
+            let _serial = serial();
+            let dir = TempDir::new("expired-key");
+            let client = playing(&dir);
+            let mut sample = [0u8; 32];
+            let (old, epoch) = client.open_key(c"0", PREFETCH_KEY).unwrap();
+            assert_eq!(client.decrypt(old, epoch, &mut sample), Ok(()));
+
+            DECRYPT_RC.store(KEY_EXPIRED, Ordering::SeqCst);
+            assert_eq!(client.decrypt(old, epoch, &mut sample), Err(true));
+            // Decryption itself never waits for Apple's servers.
+            assert_eq!(LEASE_REQUESTS.load(Ordering::SeqCst), 0);
+
+            DECRYPT_RC.store(0, Ordering::SeqCst);
+            let (new, renewed) = client.open_key(c"0", PREFETCH_KEY).unwrap();
+            assert_eq!(LEASE_REQUESTS.load(Ordering::SeqCst), 1);
+            assert!(new != old && renewed > epoch);
+            assert_eq!(client.decrypt(new, renewed, &mut sample), Ok(()));
+            // Another song still holds the old key.
+            assert_eq!(client.decrypt(old, epoch, &mut sample), Err(true));
+            client.open_key(c"0", PREFETCH_KEY).unwrap();
+            assert_eq!(LEASE_REQUESTS.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn is_not_renewed_twice_when_recovery_was_faster() {
+            let _serial = serial();
+            let dir = TempDir::new("expired-key-recovery");
+            let client = playing(&dir);
+            let (key, epoch) = client.open_key(c"0", PREFETCH_KEY).unwrap();
+            DECRYPT_RC.store(KEY_EXPIRED, Ordering::SeqCst);
+            assert_eq!(client.decrypt(key, epoch, &mut [0; 32]), Err(true));
+
+            assert!(client.refresh());
+            client.open_key(c"0", PREFETCH_KEY).unwrap();
+            assert_eq!(LEASE_REQUESTS.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn other_errors_and_offline_mode_renew_nothing() {
+            let _serial = serial();
+            let dir = TempDir::new("no-renewal");
+            let client = playing(&dir);
+            let mut sample = [0u8; 32];
+            let (key, epoch) = client.open_key(c"0", PREFETCH_KEY).unwrap();
+            for rc in [1, -42_803] {
+                DECRYPT_RC.store(rc, Ordering::SeqCst);
+                assert_eq!(client.decrypt(key, epoch, &mut sample), Err(false));
+            }
+            client.set_offline_mode(true);
+            DECRYPT_RC.store(KEY_EXPIRED, Ordering::SeqCst);
+            assert_eq!(client.decrypt(key, epoch, &mut sample), Err(false));
+            assert!(!recovery::take_lease_lost());
+        }
     }
 }
