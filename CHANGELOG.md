@@ -11,6 +11,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - When only part of a long playlist reaches Apple Music, "Add the Rest" adds the songs that aren't in it. The button is in the message and in the playlist's "…" menu until you close Lyra. It can take half a minute, because Apple Music shows new songs with a delay and Lyra checks what arrived first.
 - Now Playing has a moving light behind it, mixed from the colours of the cover. It speeds up with the bass of the song on Linux and holds still with Reduce Motion or while paused.
 - Backing vocals appear in smaller type under the line they answer, only while it is sung.
+- Stop a running download with the Stop button on the Downloaded page or from the menu of what you are downloading. The songs it has finished stay.
 
 ### Changed
 - Plays wait for Last.fm for two weeks, which is how long Last.fm accepts them, however many there are.
@@ -30,6 +31,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyrics keep up better with 120 Hz displays, and scrolling takes less of the graphics card (#69).
 - Lyra no longer closes when a sheet for a new playlist goes away while you type in it, for example because the MiniPlayer opens from the tray.
 - Lyra no longer closes on a malformed date in a song that a smart playlist sorts or filters by date.
+- Media controls on Linux can show and set shuffle and repeat, bring a covered window to the front, and go back on the first song. They also follow a volume set with `lyra vol`.
+- Notifications on Linux show names with "&" or "<" in full, and always the newest song when you skip quickly.
+- When Last.fm refuses your API key, Settings says so. Scrobbling used to stop without a word.
+- A mistake in a theme file is shown when you reload themes, and the theme in use stays. Lyra used to switch back to the standard look.
+- Uninstalling lists the folders with downloads and cached music that stay.
+- With AutoMix, a song plays to its end when the next one can't be loaded. Its last seconds used to be cut off.
+- After one of your uploaded songs, the Apple Music songs that follow change quality with your connection again.
+- Turning Offline Mode off while Lyra is still starting works. Apple Music songs used to fail until you turned it on and off again.
+- Turning Offline Mode on stops a running download. It used to go on using the network.
+- Trying an interrupted playlist download again no longer downloads finished songs a second time after the playlist was changed.
+- Messages about playback and downloads no longer begin with "engine:".
 
 ## [0.7.2] - 2026-12-27
 
