@@ -9,15 +9,27 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 - When only part of a long playlist reaches Apple Music, "Add the Rest" adds the songs that aren't in it. The button is in the message and in the playlist's "…" menu until you close Lyra. It can take half a minute, because Apple Music shows new songs with a delay and Lyra checks what arrived first.
+- Now Playing has a moving light behind it, mixed from the colours of the cover. It speeds up with the bass of the song on Linux and holds still with Reduce Motion or while paused.
+- Backing vocals appear in smaller type under the line they answer, only while it is sung.
 
 ### Changed
 - Plays wait for Last.fm for two weeks, which is how long Last.fm accepts them, however many there are.
+- Synced lyrics move line by line on springs, and each word rises and lights up as it is sung. Words that are held glow.
+- Full-screen Now Playing shows the cover over the whole height of the window, with the controls centred beside the lyrics.
+- The MiniPlayer opens at 360×375, or 360×690 with lyrics or the queue, can be up to 550 wide with lyrics, and gives a maximized window back maximized.
+- On Linux desktops other than KDE Plasma, Lyra draws the window buttons as three lights at the left. Nothing changes on KDE, on Windows or with your desktop's own title bar.
+- Album and playlist pages have a new header, sidebar rows say what each item is, and favourites are a star.
+- Large covers load at 1200 pixels instead of 600, so they are sharp on high-resolution displays.
+- Lyrics in the Sans font use SF Pro Display when it is installed, but no longer the variable SF Pro font. It is drawn too wide and takes 40 MB of memory. You can still choose it in Settings.
 
 ### Fixed
 - Lyra says so when a song, album or playlist can't be added to your library. Before, the mark disappeared again without a word.
 - Lyra no longer drops the listening history waiting for Apple Music when it can't read its file.
 - Signing out of Last.fm and turning off listening history delete the waiting plays even if Lyra couldn't read their file. If Last.fm plays can't be deleted, Lyra says so.
 - Lyra says so when it can't save which duplicates you hid.
+- Lyrics keep up better with 120 Hz displays, and scrolling takes less of the graphics card (#69).
+- Lyra no longer closes when a sheet for a new playlist goes away while you type in it, for example because the MiniPlayer opens from the tray.
+- Lyra no longer closes on a malformed date in a song that a smart playlist sorts or filters by date.
 
 ## [0.7.2] - 2026-12-27
 
