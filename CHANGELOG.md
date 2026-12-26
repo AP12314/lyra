@@ -7,10 +7,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-27
+
 ### Changed
 - Opening Lyra while it is already running goes back to the open window. On some Wayland desktops the window is only highlighted if another one covers it. A second copy used to start, and the two overwrote each other's settings.
 
 ### Fixed
+- Songs keep playing when a key from Apple expires during a long session. Lyra gets a new one and continues. Before, every song could fail until you restarted Lyra. Thanks to @wangjirong670 (#82).
 - An update that fails partway, for example on a full disk, leaves the installed version working.
 - Lyra says so when songs can't be added to a playlist or a playlist can't be created. Before, the songs disappeared from the list again without a word.
 - When only part of a long playlist can be saved to Apple Music, Lyra says how many songs Apple Music confirmed. It used to say that the playlist couldn't be created, and trying again made a second one.
@@ -33,7 +36,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyra now runs on Windows 10 (version 1809 or later) and Windows 11 on x64 PCs. The installer adds Lyra to the Start menu for your account.
 
 ### Fixed
-- Lyra verifies Apple Music server certificates during sign-in and playback.
+- Lyra verifies Apple Music server certificates during sign-in and playback. Thanks to [Antonio Pavón](https://github.com/AP12314) for the report.
 - When the sign-in request cannot reach Apple, Lyra says so instead of "Apple rejected the sign-in" or "That code didn't work".
 - Songs downloaded right after you first sign in on a computer play in Offline Mode. Apple has to allow each computer to play offline first, and on a new one Lyra asked too early and not again. The songs had no key for it until you restarted Lyra and played them once.
 - Downloads without a key get one when you open Lyra with a connection. You no longer have to play each of them once.
