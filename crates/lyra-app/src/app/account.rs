@@ -1287,6 +1287,20 @@ mod tests {
     }
 
     #[test]
+    fn signing_in_again_replaces_the_library_session() {
+        let (mut app, _) = with_drm(FakeDrm::default());
+        app.settings.creds = Credentials {
+            developer_token: "dev".into(),
+            media_user_token: "another-account".into(),
+            storefront: "us".into(),
+        };
+        type_credentials(&mut app);
+        app.sign_in();
+        assert!(app.settings.creds.signed_in());
+        assert_ne!(app.settings.creds.media_user_token, "another-account");
+    }
+
+    #[test]
     fn session_expiry_signs_out_once_and_leaves_drm_alone() {
         let mut app = Lyra::new(Backend::mock(), Saved::default());
         app.sync = true;
