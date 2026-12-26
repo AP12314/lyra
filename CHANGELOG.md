@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyra no longer drops the listening history waiting for Apple Music when it can't read its file.
 - Signing out of Last.fm and turning off listening history delete the waiting plays even if Lyra couldn't read their file. If Last.fm plays can't be deleted, Lyra says so.
 - Lyra says so when it can't save which duplicates you hid.
+- With AutoMix, a song plays to its end when the next one can't be loaded. Its last seconds used to be cut off.
+- After one of your uploaded songs, the Apple Music songs that follow change quality with your connection again.
 
 ## [0.7.2] - 2026-12-27
 
