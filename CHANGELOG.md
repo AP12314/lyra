@@ -20,6 +20,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyra no longer replaces your play counts, listening history, smart playlists, hidden duplicates or waiting Last.fm plays with empty ones when it can't read their file.
 - Up to 5,000 plays wait for Last.fm while you are offline, up from 500.
 
+Apart from #82, everything in this release comes from a code review by [Antonio Pavón](https://github.com/AP12314). Thank you.
+
 ## [0.7.1] - 2026-12-26
 
 ### Changed
