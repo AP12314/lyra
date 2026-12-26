@@ -73,6 +73,8 @@ impl Backend {
     pub fn real(creds: Credentials, offline_mode: bool) -> Self {
         let apple = lyra_apple::AppleMusic::new(creds);
         let native = Arc::new(lyra_player::NativePlayback::new_with_offline(offline_mode));
+        let player = native.clone();
+        apple.on_token_renewed(move |token| player.renew_developer_token(token));
         Self {
             catalog: Arc::new(apple.clone()),
             playback: native.clone(),
@@ -107,6 +109,15 @@ impl Backend {
             apple.set_credentials(creds.clone());
         }
         self.playback.set_credentials(creds)
+    }
+
+    /// Whether Apple refused the signed-in library session since it was applied.
+    pub fn session_ended(&self) -> bool {
+        #[cfg(feature = "real")]
+        if let Some(apple) = &self.apple {
+            return apple.session_ended();
+        }
+        false
     }
 
     /// Signed-out catalog access needs only the developer token Apple's web player uses.

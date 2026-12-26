@@ -879,6 +879,11 @@ pub(crate) struct OpenStamp {
 }
 
 impl NativePlayback {
+    /// Takes Apple's next web token. It belongs to no account, so songs already looked up stay.
+    pub fn renew_developer_token(&self, token: &str) {
+        lock(&self.creds).developer_token = token.to_owned();
+    }
+
     fn is_superseded(&self, stamp: OpenStamp) -> bool {
         self.track_gen.load(Ordering::Acquire) != stamp.track
             || self.seek_gen.load(Ordering::Acquire) != stamp.seek

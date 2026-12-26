@@ -223,16 +223,16 @@ impl Lyra {
         self.settings.password = SecretInput::empty().single_line();
     }
 
-    /// Drops the developer token and media-user token once and shows the signed-out
-    /// account state. The player's DRM session is left alone.
-    fn expire_session(&mut self) {
+    /// Drops the library session once and shows the signed-out account state. Whether it did.
+    /// The player keeps its DRM session and a web token, so music still plays.
+    pub(super) fn expire_session(&mut self) -> bool {
         if self.session_expired {
-            return;
+            return false;
         }
         let signed_in = self.settings.creds.signed_in()
             || matches!(self.settings.account, AccountUi::SignedIn { .. });
         if !signed_in {
-            return;
+            return false;
         }
         self.session_expired = true;
         self.clear_library_session(Some(SESSION_EXPIRED));
@@ -247,10 +247,14 @@ impl Lyra {
                 if !mock {
                     crate::account::forget();
                 }
-                let _ = be.apply_credentials(&Credentials::default());
+                let _ = be.apply_credentials(&Credentials {
+                    developer_token: be.developer_token().unwrap_or_default(),
+                    ..Default::default()
+                });
             },
             |_, _| false,
         );
+        true
     }
 
     pub fn refresh_lossless(&mut self) {
@@ -603,11 +607,9 @@ impl Lyra {
                 self.refresh_lossless();
                 // The sign-in took the keys of downloads with it.
                 self.refresh_downloads();
-                // A web session already serving the library stays; otherwise this sign-in
-                // becomes it.
-                if !self.settings.creds.signed_in() {
-                    self.link_drm_account();
-                }
+                // Also when the library has a session: that one can be another account's, or
+                // one that Apple no longer accepts.
+                self.link_drm_account();
                 DrmUi::Done
             }
             Ok(DrmAuthStep::NeedsCode) => {
