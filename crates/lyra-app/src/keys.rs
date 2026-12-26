@@ -34,6 +34,14 @@ pub fn on_key_capture(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // These open another page or window, and a dialog or the first setup would stay in front.
+    let opens_something =
+        is_miniplayer_shortcut(e) || ['f', 'l', 'n'].iter().any(|&c| e.is_command(c));
+    if opens_something
+        && (crate::ui::first_run::shows(s) || (s.has_open_modal() && s.add_playlist.is_none()))
+    {
+        return true;
+    }
     if is_miniplayer_shortcut(e) {
         s.toggle_miniplayer(tx);
         return true;
@@ -52,6 +60,9 @@ pub fn on_key(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if e.is_command('n') {
         if s.new_playlist.is_none() {
+            if s.mini.active {
+                s.set_miniplayer(false, tx);
+            }
             let tracks = s
                 .add_playlist
                 .as_ref()

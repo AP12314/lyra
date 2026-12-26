@@ -18,6 +18,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyra no longer drops the listening history waiting for Apple Music when it can't read its file.
 - Signing out of Last.fm and turning off listening history delete the waiting plays even if Lyra couldn't read their file. If Last.fm plays can't be deleted, Lyra says so.
 - Lyra says so when it can't save which duplicates you hid.
+- Turning shuffle off while a Play Next song plays goes on with the album. The rest of it used to be gone. Waiting Play Next songs also stay next when you turn shuffle on or off.
+- Play and Shuffle on a playlist follow the sorting and filter you see.
+- When an album or playlist can't be loaded, its Play button says why. It used to do nothing.
+- Clicking a music video opens it in your browser and leaves your music playing. It used to stop the music with "This song is unavailable". Music videos in a playlist are skipped.
+- A station asks Apple again when its next songs couldn't be loaded. It used to stop for good after a short connection problem.
+- Ctrl+L scrolls to the playing song in sorted and filtered lists, and works from the MiniPlayer.
+- Ctrl+F, Ctrl+L, Ctrl+N and Ctrl+Alt+M no longer open something behind a dialog or the first setup.
 
 ## [0.7.2] - 2026-12-27
 

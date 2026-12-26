@@ -1,10 +1,15 @@
 //! Radio stations, personal/seed station creation, and track-station refill.
 
+use std::time::Duration;
+
 use lyra_core::{Station, StationTracks};
+use rune::Tx;
 
 use super::{Load, Lyra, Page, PendingPlay};
 use crate::backend::Backend;
 use crate::station::{LIVE_NOTICE, StationSession};
+
+const REFILL_RETRY_SECS: f64 = 10.0;
 
 impl Lyra {
     pub fn station_loading(&self, id: &str) -> bool {
@@ -191,6 +196,7 @@ impl Lyra {
             Ok(page) => page,
             Err(err) => {
                 log::warn!("station refill failed: {err}");
+                self.station_retry = Some(self.clock + REFILL_RETRY_SECS);
                 self.note_session_error(&err);
                 return true;
             }
@@ -220,6 +226,19 @@ impl Lyra {
             }
         }
         true
+    }
+
+    /// Asks again for songs that a station failed to get, also once its last one has ended.
+    pub fn tick_station(&mut self, tx: &mut Tx) {
+        let Some(at) = self.station_retry else { return };
+        if self.queue.station().is_none() || self.offline_mode {
+            self.station_retry = None;
+        } else if self.clock >= at {
+            self.station_retry = None;
+            self.maybe_refill_station();
+        } else {
+            tx.wake_after(Duration::from_secs_f64(at - self.clock));
+        }
     }
 
     pub(super) fn maybe_refill_station(&mut self) {

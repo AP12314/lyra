@@ -2285,17 +2285,11 @@ fn playlist_page(s: &Lyra, id: &str, lead: f32, pad: f32, trail: f32, w: f32, t:
                 },
                 w,
                 t,
-                move |s, start| s.play_playlist(&pid, start),
+                move |s, start| s.play_shown_playlist(&pid, start),
                 move |s| s.add_playlist_to_library(&pid_add),
             );
-            let sort = s.library_sort.playlist_tracks;
-            let desc = s.library_sort.playlist_tracks_desc;
-            let query = s.playlist_filter.text.as_str();
-            let filtered = !query.trim().is_empty();
-            let indices = s
-                .lib_view_cache
-                .borrow_mut()
-                .playlist_tracks(id, &p.tracks, sort, desc, query);
+            let filtered = !s.playlist_filter.text.trim().is_empty();
+            let indices = s.shown_playlist_tracks(id, &p.tracks);
             let tools = playlist_tools(s, indices.len(), p.tracks.len(), filtered, t);
             let foot = if filtered && indices.is_empty() {
                 None
