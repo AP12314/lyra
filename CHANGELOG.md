@@ -10,6 +10,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 - When only part of a long playlist reaches Apple Music, "Add the Rest" adds the songs that aren't in it. The button is in the message and in the playlist's "…" menu until you close Lyra. It can take half a minute, because Apple Music shows new songs with a delay and Lyra checks what arrived first.
 
+- Stop a running download with the Stop button on the Downloaded page or from the menu of what you are downloading. The songs it has finished stay.
+
 ### Changed
 - Plays wait for Last.fm for two weeks, which is how long Last.fm accepts them, however many there are.
 
@@ -18,6 +20,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyra no longer drops the listening history waiting for Apple Music when it can't read its file.
 - Signing out of Last.fm and turning off listening history delete the waiting plays even if Lyra couldn't read their file. If Last.fm plays can't be deleted, Lyra says so.
 - Lyra says so when it can't save which duplicates you hid.
+- Turning Offline Mode off while Lyra is still starting works. Apple Music songs used to fail until you turned it on and off again.
+- Turning Offline Mode on stops a running download. It used to go on using the network.
+- Trying an interrupted playlist download again no longer downloads finished songs a second time after the playlist was changed.
+- Messages about playback and downloads no longer begin with "engine:".
 
 ## [0.7.2] - 2026-12-27
 
