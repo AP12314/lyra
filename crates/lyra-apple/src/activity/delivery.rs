@@ -152,6 +152,8 @@ fn post(
 
 enum Command {
     Configure(u64, Option<[u8; 32]>),
+    /// Whether to keep plays without sending them.
+    Hold(bool),
     /// Deletes the file, also one that couldn't be read.
     Forget,
     Append(Vec<Record>),
@@ -200,6 +202,10 @@ impl Worker {
             .send(Command::Configure(generation, creds.map(account)));
     }
 
+    pub(super) fn hold(&self, on: bool) {
+        let _ = self.tx.send(Command::Hold(on));
+    }
+
     pub(super) fn forget(&self) {
         let _ = self.tx.send(Command::Forget);
     }
@@ -245,8 +251,10 @@ fn run(
     let (mut queue, file) = Queue::load(path);
     let mut generation = 0;
     let mut sending = false;
+    let mut held = false;
     loop {
-        let active = generation != 0 && generation == state.generation.load(Ordering::Acquire);
+        let active =
+            !held && generation != 0 && generation == state.generation.load(Ordering::Acquire);
         let wait = if sending || !active || queue.items.is_empty() {
             Duration::from_secs(3600)
         } else {
@@ -258,6 +266,7 @@ fn run(
                 generation = current;
                 dirty = queue.configure(owner);
             }
+            Ok(Command::Hold(on)) => held = on,
             Ok(Command::Forget) => {
                 if let Err(err) = file.forget() {
                     log::warn!("Could not delete the Apple Music play activity queue: {err}");
@@ -592,6 +601,19 @@ mod tests {
         status.position = Duration::from_secs(31);
         tracker.tick(&song, &status, &mut [history]);
         tracker
+    }
+
+    #[test]
+    fn plays_made_while_held_are_sent_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.json");
+        let (mut history, listener, _) = fixture(path.clone());
+        history.hold(true);
+        qualified_play(&mut history);
+        wait_for(|| !stored(&path).items.is_empty());
+        assert!(listener.accept().is_err());
+        history.hold(false);
+        request(&listener, "fake-listener");
     }
 
     #[test]

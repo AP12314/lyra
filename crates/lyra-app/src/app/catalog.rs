@@ -539,29 +539,6 @@ impl Lyra {
         changed
     }
 
-    fn seed_play_stats_from_shelves(&mut self, shelves: &[Shelf]) {
-        let mut recent_tracks = Vec::new();
-        for sh in shelves {
-            let is_recent = sh.id == "recently-played"
-                || sh.id == "recent"
-                || sh.title.eq_ignore_ascii_case("recently played");
-            if !is_recent {
-                continue;
-            }
-            for item in &sh.items {
-                if let Item::Track(tr) = item {
-                    recent_tracks.push(tr.clone());
-                }
-            }
-        }
-        if !recent_tracks.is_empty() {
-            let now = crate::recommend::now_unix_secs();
-            if self.play_stats.seed_recently_played(&recent_tracks, now) {
-                self.persist_play_stats();
-            }
-        }
-    }
-
     fn already_in_library(&self, kind: LibraryAdd, id: &str) -> bool {
         match kind {
             LibraryAdd::Song | LibraryAdd::MusicVideo => {
@@ -591,26 +568,42 @@ impl Lyra {
         }
     }
 
+    /// Asks for the changed lists again. The ones on screen stay until the new ones are here: a
+    /// large library takes a while.
     fn refresh_library_lists(&mut self, kind: LibraryAdd) {
         self.library_changed();
-        self.recent = Load::Idle;
+        let before = std::mem::replace(&mut self.startup.force_refresh, true);
         self.load_recent();
         match kind {
-            LibraryAdd::Song | LibraryAdd::MusicVideo => {
-                self.lib_songs = Load::Idle;
-                self.load_library_songs();
-            }
+            LibraryAdd::Song | LibraryAdd::MusicVideo => self.load_library_songs(),
             LibraryAdd::Album => {
-                self.lib_albums = Load::Idle;
                 self.load_library_albums();
-                self.lib_songs = Load::Idle;
                 self.load_library_songs();
+                self.load_library_artists();
             }
-            LibraryAdd::Playlist => {
-                self.lib_playlists = Load::Idle;
-                self.load_library_playlists();
-            }
+            LibraryAdd::Playlist => self.load_library_playlists(),
         }
+        self.startup.force_refresh = before;
+    }
+
+    /// Gets the page on screen, Home and the library again, for changes made on another device.
+    pub fn refresh(&mut self) {
+        if self.offline_mode {
+            self.show_info_toast("Turn off Offline Mode to refresh.");
+            return;
+        }
+        match self.page.clone() {
+            Page::Album(id) => drop(self.albums.remove(&id)),
+            Page::Playlist(id) => drop(self.playlists.remove(&id)),
+            Page::Artist(id) => drop(self.artists.remove(&id)),
+            Page::Genre(id) => drop(self.genre_pages.remove(&id)),
+            Page::Browse => self.browse = Load::Idle,
+            Page::Radio => self.radio = Load::Idle,
+            Page::Library(LibTab::Artists) => self.lib_artist_detail.clear(),
+            _ => {}
+        }
+        self.refresh_startup_catalog();
+        self.show_info_toast("Refreshing");
     }
 
     /// Starts whatever the page needs.
@@ -685,7 +678,6 @@ impl Lyra {
         }
         if let Ok(shelves) = &r {
             self.record_popular_shelves(shelves);
-            self.seed_play_stats_from_shelves(shelves);
             if self.sync || self.page == Page::Home {
                 self.want_shelf_art(shelves);
             }
@@ -1860,6 +1852,32 @@ mod tests {
             duration_ms: dur,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn adding_to_the_library_keeps_the_lists_on_screen_until_the_new_ones_arrive() {
+        let mut app = player();
+        app.load_library_songs();
+        app.load_library_artists();
+        app.defer_spawns = true;
+        app.add_album_to_library("album-3");
+        app.deferred_spawns.remove(0)(&mut app);
+        assert!(app.lib_songs.ready().is_some() && app.lib_artists.ready().is_some());
+        // Recently added, albums, songs and artists.
+        assert_eq!(app.deferred_spawns.len(), 4);
+    }
+
+    #[test]
+    fn refresh_gets_the_open_page_again() {
+        let mut app = player();
+        app.go(Page::Album("album-0".into()));
+        app.defer_spawns = true;
+        app.refresh();
+        assert!(matches!(app.albums.get("album-0"), Some(Load::Loading)));
+        while !app.deferred_spawns.is_empty() {
+            app.deferred_spawns.remove(0)(&mut app);
+        }
+        assert!(app.albums["album-0"].ready().is_some());
     }
 
     #[test]
