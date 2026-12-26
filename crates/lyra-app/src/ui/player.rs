@@ -2,13 +2,10 @@
 //! inspector for lyrics and the queue, and full-screen Now Playing with an artwork-driven blur.
 
 use std::borrow::Cow;
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use lyra_core::{StreamQuality, Track};
-use rune::{
-    Beat, Color, Cursor, El, Icon, LoopSpec, Phase, Sequence, Shadow, SurfaceFit, Transition, col,
-    el, memo, row, text,
-};
+use rune::{Color, Cursor, El, Icon, Phase, Shadow, Transition, col, el, memo, row, text};
 
 use crate::app::{LibTab, Lyra, Page, Panel, PlaybarStyle};
 use crate::icons;
@@ -42,19 +39,16 @@ const TAHOE_MAX_W: f32 = 980.0;
 const TAHOE_ART_SIDE: f32 = 40.0;
 const TAHOE_ART_R: f32 = 9.0;
 
-static HEART_OUTLINE: Icon = Icon {
-    name: "heart-outline",
+static FAVORITE_OUTLINE: Icon = Icon {
+    name: "favorite-outline",
     view: 24.0,
-    body: concat!(
-        r#"<path d="M12 7.2C11.1 5.4 9.7 4.5 8.2 4.5C5.6 4.5 3.8 6.4 3.8 9.1C3.8 13.7 8.4 16.9 12 19.8C15.6 16.9 20.2 13.7 20.2 9.1C20.2 6.4 18.4 4.5 15.8 4.5C14.3 4.5 12.9 5.4 12 7.2Z""#,
-        r#" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#
-    ),
+    body: r#"<path d="M12.00 3.70L14.47 9.20L20.46 9.85L15.99 13.90L17.23 19.80L12.00 16.80L6.77 19.80L8.01 13.90L3.54 9.85L9.53 9.20Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"#,
 };
 
-static HEART_FILLED: Icon = Icon {
-    name: "heart-filled",
+static FAVORITE_FILLED: Icon = Icon {
+    name: "favorite-filled",
     view: 24.0,
-    body: r#"<path d="M12 6.9C11.0 5.0 9.6 4.1 8.0 4.1C5.2 4.1 3.3 6.1 3.3 9.0C3.3 13.9 8.2 17.2 12 20.2C15.8 17.2 20.7 13.9 20.7 9.0C20.7 6.1 18.8 4.1 16.0 4.1C14.4 4.1 13.0 5.0 12 6.9Z" fill="currentColor"/>"#,
+    body: r#"<path d="M12.00 3.70L14.47 9.20L20.46 9.85L15.99 13.90L17.23 19.80L12.00 16.80L6.77 19.80L8.01 13.90L3.54 9.85L9.53 9.20Z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"#,
 };
 
 // ── Shared playback building blocks (used by bar, fullscreen, and miniplayer) ─
@@ -881,7 +875,13 @@ fn bar_favorite_btn(s: &Lyra, tr: &Track, t: Theme) -> El {
     bar_favorite_btn_sized(s, tr, 28.0, 14.5, t)
 }
 
-fn bar_favorite_btn_sized(s: &Lyra, tr: &Track, side: f32, icon_size: f32, t: Theme) -> El {
+pub(super) fn bar_favorite_btn_sized(
+    s: &Lyra,
+    tr: &Track,
+    side: f32,
+    icon_size: f32,
+    t: Theme,
+) -> El {
     let fav = s.is_favorite(tr);
     let track = tr.clone();
     button_box(
@@ -898,7 +898,11 @@ fn bar_favorite_btn_sized(s: &Lyra, tr: &Track, side: f32, icon_size: f32, t: Th
     .motion(theme::SNAP)
     .on_press(move |s: &mut Lyra| s.favorite(&track))
     .child(ic(
-        if fav { &HEART_FILLED } else { &HEART_OUTLINE },
+        if fav {
+            &FAVORITE_FILLED
+        } else {
+            &FAVORITE_OUTLINE
+        },
         icon_size,
         if fav { t.accent } else { t.text3 },
     ))
@@ -1186,7 +1190,7 @@ fn station_hold(s: &Lyra, station: &lyra_core::Station, side: f32, t: Theme) -> 
         )
 }
 
-fn repeat_meta(repeat: Repeat) -> (&'static rune::Icon, &'static str) {
+pub(super) fn repeat_meta(repeat: Repeat) -> (&'static rune::Icon, &'static str) {
     match repeat {
         Repeat::Off => (&icons::REPEAT, "Repeat"),
         Repeat::All => (&icons::REPEAT, "Repeat all"),
@@ -1194,7 +1198,13 @@ fn repeat_meta(repeat: Repeat) -> (&'static rune::Icon, &'static str) {
     }
 }
 
-fn transport_toggle(key: &str, icon_: &'static Icon, on: bool, label: &str, t: Theme) -> El {
+pub(super) fn transport_toggle(
+    key: &str,
+    icon_: &'static Icon,
+    on: bool,
+    label: &str,
+    t: Theme,
+) -> El {
     let mut btn = button_box(key, 28.0, 28.0, 14.0, label)
         .checked(on)
         .hover(t.glass.hover)
@@ -1485,7 +1495,7 @@ pub fn inspector(s: &Lyra, w: f32, trail: f32, t: Theme) -> El {
             ),
         PANEL_R,
         Tint::Panel,
-        t,
+        t.solid_chrome(),
     )
 }
 
@@ -1917,14 +1927,7 @@ fn queue_row(
 
 // ── Full-screen Now Playing + Lyrics ─────────────────────────────────────────
 
-/// Slow Ken Burns on the blurred artwork. Holds still when paused or under Reduce Motion.
-static FS_ART_DRIFT: [Beat; 3] = [
-    Beat::new(0.0),
-    Beat::new(22.0).translate(-36.0, 22.0).scale(1.06),
-    Beat::new(44.0),
-];
-
-fn fullscreen_backdrop(s: &Lyra, w: f32, h: f32, reduced: bool) -> El {
+pub(super) fn fullscreen_backdrop(s: &Lyra, w: f32, h: f32) -> El {
     let album = |tr: Option<&Track>| -> String {
         tr.and_then(|t| t.album_id.as_deref())
             .unwrap_or("idle")
@@ -1949,14 +1952,13 @@ fn fullscreen_backdrop(s: &Lyra, w: f32, h: f32, reduced: bool) -> El {
             (album(tr), artwork, s.art.get(artwork), base)
         })
     });
-    let playing = s.is_playing();
     let ver = (
         layers.each_ref().map(|layer| {
             layer.as_ref().map(|(key, artwork, art, base)| {
                 (
                     key.clone(),
                     artwork.map(|a| a.url_template.as_str()),
-                    art.map(|a| a.px.size()),
+                    art.map(|a| a.wash.is_some()),
                     kit::color_bits(*base),
                 )
             })
@@ -1964,44 +1966,26 @@ fn fullscreen_backdrop(s: &Lyra, w: f32, h: f32, reduced: bool) -> El {
         mix.map(crate::automix::Mix::rev),
         w.to_bits(),
         h.to_bits(),
-        reduced,
-        playing,
     );
     memo("fs-backdrop", ver, || {
         let mut washes = layers.into_iter().flatten().map(|(key, _, art, base)| {
-            let mut wash = pin_fill(el().key(format!("fs-wash-{key}")))
-                .fill(base)
+            let layer = pin_fill(el().key(format!("fs-wash-{key}")))
                 .transition(Transition::opacity())
                 .transition_motion(theme::WASH, theme::WASH);
-            if let Some(a) = art {
-                let mut art_bg = el()
-                    .key("fs-art-blur")
-                    .absolute(-w * 0.18, -h * 0.18)
-                    .size(w * 1.36, h * 1.36)
-                    .pixels_fit(&a.px, SurfaceFit::Fill)
-                    .blur(72.0)
-                    .opacity(0.72);
-                if !reduced && playing {
-                    art_bg = art_bg
-                        .looping(LoopSpec::sequence(Sequence::new(&FS_ART_DRIFT).repeating()));
+            match art.and_then(|a| a.wash.as_ref()) {
+                Some(light) => {
+                    s.flow.show(light);
+                    let light = el().size(w, h).pixels(&light.picture);
+                    layer.child(light.key("fs-light"))
                 }
-                wash = wash.child(art_bg);
+                None => layer.fill(base.mix(Color::BLACK, 0.45)),
             }
-            wash
         });
         pin_fill(el())
             .clip_rounded(0.0)
             .a11y_hidden()
             .child_opt(washes.next())
             .child_opt(washes.next().map(|wash| automix::arrive(s, wash)))
-            .child(pin_fill(el().key("fs-scrim")).linear_gradient(
-                PI,
-                [
-                    (0.0, Color::BLACK.alpha(0.46)),
-                    (0.5, Color::BLACK.alpha(0.55)),
-                    (1.0, Color::BLACK.alpha(0.68)),
-                ],
-            ))
     })
 }
 
@@ -2024,13 +2008,8 @@ fn fs_live(s: &Lyra, station: &lyra_core::Station, w: f32, h: f32, t: Theme) -> 
         ))
 }
 
-fn fs_art(s: &Lyra, side: f32, compact: bool, reduced: bool, t: Theme) -> El {
-    let (radius, sy, sb, sa) = if compact {
-        (10.0, 10.0, 28.0, 0.45)
-    } else {
-        (12.0, 22.0, 60.0, 0.48)
-    };
-    automix::cover(s, side, side, radius, true, t)
+fn fs_art(s: &Lyra, side: f32, reduced: bool, t: Theme) -> El {
+    automix::cover(s, side, side, 10.0, true, t)
         .key("fs-art")
         .matched(NP_ART)
         .matched_motion(if reduced {
@@ -2038,10 +2017,38 @@ fn fs_art(s: &Lyra, side: f32, compact: bool, reduced: bool, t: Theme) -> El {
         } else {
             theme::FLIGHT
         })
-        .shadow(sy, sb, Color::BLACK.alpha(sa))
+        .shadow(10.0, 28.0, Color::BLACK.alpha(0.45))
         .border(1.0, Color::WHITE.alpha(0.12))
         .scale(if s.is_playing() { 1.0 } else { 0.94 })
         .motion(theme::GLIDE)
+}
+
+/// The cover over the whole height of the window, melting into its own colours on the right.
+fn fs_cover(s: &Lyra, w: f32, h: f32, t: Theme) -> El {
+    automix::cover(s, w, h, 0.0, false, t)
+        .key("fs-art")
+        .absolute(0.0, 0.0)
+        .child(pin_fill(el().key("fs-art-shade")).linear_gradient(
+            PI,
+            [
+                (0.0, Color::BLACK.alpha(0.28)),
+                (0.2, Color::BLACK.alpha(0.0)),
+                (0.55, Color::BLACK.alpha(0.0)),
+                (1.0, Color::BLACK.alpha(0.78)),
+            ],
+        ))
+        .mask_linear(
+            FRAC_PI_2,
+            [
+                (0.0, 1.0),
+                (0.5, 1.0),
+                (0.62, 0.84),
+                (0.75, 0.5),
+                (0.88, 0.16),
+                (1.0, 0.0),
+            ],
+        )
+        .cache()
 }
 
 fn fs_meta(s: &Lyra, tr: &Track, compact: bool, t: Theme) -> El {
@@ -2167,6 +2174,8 @@ fn fs_progress_block(s: &Lyra, w: f32, gap: f32) -> El {
     col().w(w).gap(gap).child(track).child(fs_times(s, w))
 }
 
+const FS_PAD: f32 = 32.0;
+
 pub fn fullscreen(
     s: &Lyra,
     w: f32,
@@ -2179,7 +2188,7 @@ pub fn fullscreen(
     let root = pin_fill(el().key("fullscreen"))
         .transition(Transition::opacity())
         .transition_motion(theme::GLIDE, rune::Spring::new(0.24, 0.0))
-        .child(fullscreen_backdrop(s, w, h, reduced));
+        .child(fullscreen_backdrop(s, w, h));
 
     let top = fs_top_bar(s, chrome_lead, chrome_trail, t);
     let Some(tr) = s.now.as_ref() else {
@@ -2191,7 +2200,7 @@ pub fn fullscreen(
         return root.child(top).child_opt(station);
     };
 
-    if w < 780.0 {
+    if w < 900.0 {
         let pad = (w * 0.05).clamp(16.0, 36.0);
         let content_w = (w - pad * 2.0).max(240.0);
         let compact_h = h < 700.0;
@@ -2202,7 +2211,7 @@ pub fn fullscreen(
             .w(content_w)
             .gap(14.0)
             .center_y()
-            .child(fs_art(s, art_side, true, reduced, t))
+            .child(fs_art(s, art_side, reduced, t))
             .child(fs_meta(s, tr, true, t).grow(1.0).shrink());
 
         let controls_h = if compact_h { 126.0 } else { 134.0 };
@@ -2233,37 +2242,39 @@ pub fn fullscreen(
         return root.child(stack).child(top);
     }
 
-    let pad = ((w - 640.0) * 0.12).clamp(18.0, 72.0);
-    let gap = ((w - 640.0) * 0.14).clamp(24.0, 84.0);
-    let columns = w - 2.0 * pad - gap;
-    let left_w = (columns * 0.44).clamp(260.0, 440.0);
-    let art_side = (h - 365.0).clamp(140.0, left_w);
-
+    // Where the lyrics start; the song and its controls are centred in what is left of them.
+    let panel_x = w * 0.54;
+    let left_w = (w * 0.32).clamp(420.0, 500.0);
     let left = col()
         .key("fs-left")
+        .pin(Some((panel_x - left_w) / 2.0), None, None, Some(FS_PAD))
         .w(left_w)
-        .gap(18.0)
+        .gap(12.0)
         .items_center()
-        .child(fs_art(s, art_side, false, reduced, t))
         .child(fs_meta(s, tr, false, t).w(left_w))
         .child(fs_progress_block(s, left_w, 5.0))
         .child(fs_transport(s))
-        .child(fs_volume(s, 180.0));
+        .child(fs_volume(s, 160.0));
 
     let right = (s.fs_panel != Panel::None).then(|| {
-        let right_w = (columns - left_w).min(620.0);
-        let panel_h = (h - TOP - 44.0).clamp(240.0, (h - TOP - 24.0).max(240.0));
-        fs_panel_view(s, right_w, panel_h, reduced, t)
+        // Lyrics run the full height and fade out under the buttons.
+        let top = if s.fs_panel == Panel::Queue {
+            TOP + 12.0
+        } else {
+            0.0
+        };
+        el().absolute(panel_x, top).child(fs_panel_view(
+            s,
+            (w - panel_x - FS_PAD).min(680.0),
+            h - top,
+            reduced,
+            t,
+        ))
     });
-
-    let stage = row()
-        .pin(Some(0.0), Some(TOP), Some(0.0), Some(0.0))
-        .px(pad)
-        .gap(gap)
-        .center()
+    root.child(fs_cover(s, h.min(w * 0.6), h, t))
+        .child_opt(right)
         .child(left)
-        .child_opt(right);
-    root.child(stage).child(top)
+        .child(top)
 }
 
 fn fs_panel_view(s: &Lyra, panel_w: f32, panel_h: f32, reduced: bool, t: Theme) -> El {
@@ -2517,6 +2528,25 @@ mod tests {
             ..Default::default()
         });
         s
+    }
+
+    #[test]
+    fn controls_sit_in_the_middle_beside_the_lyrics() {
+        for w in [1100.0, 1440.0, 1720.0] {
+            let mut s = fullscreen_player();
+            s.fs_panel = Panel::Lyrics;
+            let mut rt = Runtime::new(s, crate::ui::view, (w, 900.0), Env::default());
+            rt.frame(0.0);
+            let middle = |key: &str| {
+                let found = rt.elements().into_iter();
+                let e = found.into_iter().find(|e| e.key.as_deref() == Some(key));
+                let [x, _, w, _] = e.unwrap_or_else(|| panic!("{key} is on screen")).rect;
+                x + w * 0.5
+            };
+            for key in ["transport", "play-pause"] {
+                assert!((middle(key) - w * 0.27).abs() < 1.0, "{key} in {w}");
+            }
+        }
     }
 
     #[test]

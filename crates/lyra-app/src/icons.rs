@@ -70,6 +70,7 @@ stroke!(
     "home",
     "M4 10.5L12 4L20 10.5V19C20 19.6 19.6 20 19 20H15V14.5H9V20H5C4.4 20 4 19.6 4 19Z"
 );
+stroke!(MINUS, "minus", "M6 12H18");
 fill!(
     STAR,
     "star",

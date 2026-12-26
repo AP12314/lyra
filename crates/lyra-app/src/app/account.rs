@@ -859,7 +859,7 @@ impl Lyra {
         if (self.be.mock || self.settings.creds.signed_in())
             && let Some(id) = self.now.as_ref().map(|track| track.id.clone())
         {
-            self.lyric_line = None;
+            self.reset_lyric_rest();
             self.lyric_fill_ms = None;
             self.lyric_scroll_pending = true;
             self.load_lyrics(&id);

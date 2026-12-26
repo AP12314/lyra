@@ -52,9 +52,14 @@ use rune::{App, AppSpec, Titlebar, Tx, WindowPlacement};
 
 use app::Lyra;
 use backend::Backend;
-use ui::mini::MiniStyle;
 
 fn main() {
+    // Rune's default scroll path repaints the whole window for every frame of a scroll. The other
+    // one repaints what changed, which takes about half the GPU time on a large window.
+    if std::env::var_os("RUNE_SPATIAL_NODES").is_none() {
+        // SAFETY: nothing else runs yet, so no other thread can be reading the environment.
+        unsafe { std::env::set_var("RUNE_SPATIAL_NODES", "0") };
+    }
     rune::set_app_id(lyra_core::DESKTOP_ID);
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     theme::add_bundled_fonts();
@@ -72,21 +77,24 @@ fn main() {
     let saved = if headless {
         app::Saved::default()
     } else {
+        // Before a font is first used. Rune would read every installed weight of its family into
+        // memory, 6 MB each for SF Pro, where the user's own folder has only the ones they want.
+        if let Some(dir) = custom_fonts::fonts_dir() {
+            for (_, bytes) in custom_fonts::read_custom_font_files(&dir).0 {
+                rune::text::full_faces::add_font(bytes);
+            }
+        }
         app::load_saved()
     };
     let launch_mini = !headless && saved.miniplayer;
-    let initial_size = if launch_mini {
-        match saved.miniplayer_style {
-            MiniStyle::Square => ui::mini::SQUARE_SIZE,
-            MiniStyle::Strip => ui::mini::STRIP_SIZE,
-        }
+    let (initial_size, min_size) = if launch_mini {
+        let mini = ui::mini::MiniState {
+            style: saved.miniplayer_style,
+            ..Default::default()
+        };
+        (mini.target_size(), mini.limits().0)
     } else {
-        (1440.0, 900.0)
-    };
-    let min_size = if launch_mini {
-        ui::mini::MIN_SIZE
-    } else {
-        (560.0, 520.0)
+        ((1440.0, 900.0), (560.0, 520.0))
     };
     let placement = if launch_mini {
         None
@@ -114,13 +122,13 @@ fn main() {
     // desktop's button layout) on X11 and on Wayland compositors that draw a titlebar
     // themselves. It is off by default, and Settings can turn it on for any desktop. GNOME
     // Wayland gets Rune's frame either way. The frame is fixed when the window is created, and
-    // `RUNE_LINUX_FRAME` overrides it. On KDE Plasma, Lyra draws Breeze's window buttons itself
+    // `RUNE_LINUX_FRAME` overrides it. In that frame Lyra draws the window buttons itself
     // (`ui::caption`).
     let frame = app::FrameLaunch::detect(saved.window_frame);
     let titlebar = if launch_mini {
         Titlebar::new(28.0).controls(false)
     } else {
-        Titlebar::new(ui::TOP).controls(!frame.breeze())
+        Titlebar::new(ui::TOP).controls(!cfg!(target_os = "linux"))
     }
     .own_frame(frame.own_frame);
     let initial_scheme = if headless {

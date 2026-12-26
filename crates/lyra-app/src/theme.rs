@@ -655,6 +655,7 @@ impl Theme {
 // ── Typography ───────────────────────────────────────────────────────────────
 
 pub const PAGE_TITLE: TextStyle = TextStyle::new(28.0, 720.0).tracking(-0.55).lh(34.0);
+pub const HERO_TITLE: TextStyle = TextStyle::new(42.0, 760.0).tracking(-1.1).lh(47.0);
 pub const ALBUM_TITLE: TextStyle = TextStyle::new(26.0, 720.0).tracking(-0.45).lh(31.0);
 pub const SECTION: TextStyle = TextStyle::new(20.0, 700.0).tracking(-0.3).lh(25.0);
 pub const ARTIST_LINK: TextStyle = TextStyle::new(20.0, 480.0).tracking(-0.2).lh(25.0);
@@ -699,7 +700,7 @@ pub fn add_bundled_fonts() {
 
 /// Apple Music sets lyrics in SF Pro, which only Apple may distribute. It is used where the
 /// user installed it. Inter's display cut, bundled as `Lyra Sans`, is the closest open font.
-const LYRICS_SANS_FAMILIES: &str = "SF Pro Display, SF Pro, Lyra Sans, Inter";
+const LYRICS_SANS_FAMILIES: &str = "SF Pro Display, Lyra Sans, Inter";
 const SERIF_FAMILIES: &str = "Lyra Serif, Noto Serif, serif";
 const POETIC_FAMILIES: &str = "Lyra Poetic, Noto Serif, serif";
 const EDITORIAL_FAMILIES: &str = "Lyra Editorial, Noto Serif, serif";

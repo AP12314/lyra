@@ -18,13 +18,14 @@ use sha2::{Digest, Sha256};
 
 use crate::backend::Backend;
 use crate::theme::Palette;
+use crate::ui::flow::Light;
 
 /// Compact list-row and sidebar thumbnails (22–48 pt logical, ~8× smaller than `SMALL`).
 pub const THUMB: u32 = 128;
 /// Card and medium artwork, in pixels (2× a 180 pt card).
 pub const SMALL: u32 = 360;
 /// Heroes and full-screen Now Playing.
-pub const LARGE: u32 = 600;
+pub const LARGE: u32 = 1200;
 const CAP: usize = 512;
 /// A cover that failed to load is asked for again after this long. The network may be back.
 const MISSING_RETRY: Duration = Duration::from_secs(30);
@@ -76,6 +77,9 @@ fn tier_for(px: u32) -> SizeTier {
 
 pub struct Art {
     pub px: Pixels,
+    /// The light behind Now Playing, from a tiny blurred copy, once `LARGE` is decoded. Blurring
+    /// the cover live took most of a 120 Hz frame.
+    pub wash: Option<Light>,
     pub palette: Palette,
     palette_computed: bool,
     bytes: usize,
@@ -84,6 +88,7 @@ pub struct Art {
 /// A decoded image built on a worker thread.
 pub struct Decoded {
     px: Pixels,
+    wash: Option<Light>,
     palette: Option<Palette>,
     bytes: usize,
 }
@@ -305,6 +310,7 @@ impl ArtCache {
             };
             Slot::Ready(Box::new(Art {
                 px: d.px,
+                wash: d.wash,
                 palette,
                 palette_computed,
                 bytes: d.bytes,
@@ -1370,13 +1376,59 @@ fn decode_with_options(bytes: &[u8], side: u32, compute_palette: bool) -> Option
         rune::image::raster_rgba_cover(bytes, side, rune::image::ImageLimits::default()).ok()?;
     let byte_len = rgba.len();
     let palette = compute_palette.then(|| dominant(&rgba));
+    let wash = compute_palette.then(|| Light::new(blurred(&rgba, side)));
     Some(Decoded {
+        wash,
         // Rune drops covers from the graphics card at any time, even visible ones. It can only
         // put them back in the same frame if the pixels are still here.
         px: Pixels::from_rgba(side, side, rgba),
         palette,
         bytes: byte_len,
     })
+}
+
+/// Side of the blurred copy behind Now Playing.
+pub const WASH: u32 = 64;
+
+/// Shrinks a square cover to `WASH` pixels a side and blurs it until only its colours are left.
+fn blurred(rgba: &[u8], side: u32) -> Vec<u8> {
+    const N: usize = WASH as usize;
+    const RADIUS: usize = 5;
+    let side = side as usize;
+    let mut px = vec![[0f32; 3]; N * N];
+    for (i, out) in px.iter_mut().enumerate() {
+        // A 4 by 4 grid of samples in each cell is plenty under this much blur.
+        for k in 0..16 {
+            let x = ((i % N * 4 + k % 4) * 2 + 1) * side / (N * 8);
+            let y = ((i / N * 4 + k / 4) * 2 + 1) * side / (N * 8);
+            for (o, v) in out.iter_mut().zip(&rgba[(y * side + x) * 4..]) {
+                *o += f32::from(*v) / 16.0;
+            }
+        }
+    }
+    // Three box passes each way come close to a Gaussian.
+    for pass in 0..6 {
+        let (along, across) = if pass % 2 == 0 { (1, N) } else { (N, 1) };
+        let from = px.clone();
+        for (i, out) in px.iter_mut().enumerate() {
+            let (at, line) = (i / along % N, i / across % N * across);
+            *out = [0.0; 3];
+            for k in 0..=2 * RADIUS {
+                let near = (at + k).saturating_sub(RADIUS).min(N - 1);
+                for (o, v) in out.iter_mut().zip(from[line + near * along]) {
+                    *o += v / (2 * RADIUS + 1) as f32;
+                }
+            }
+        }
+    }
+    px.into_iter()
+        .flat_map(|[r, g, b]| {
+            // Averaging greys the colours, so put some of the strength back.
+            let mean = (r + g + b) / 3.0;
+            let [r, g, b] = [r, g, b].map(|v| (mean + (v - mean) * 1.35).round() as u8);
+            [r, g, b, 255]
+        })
+        .collect()
 }
 
 /// Dominant colours: the mean colour (background) and the strongest hue bucket weighted by
@@ -1499,12 +1551,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_wash_keeps_the_colours_of_each_side_and_loses_every_edge() {
+        let side = 600usize;
+        let rgba: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let left = i % side < side / 2;
+                if left {
+                    [200, 40, 40, 255]
+                } else {
+                    [40, 40, 200, 255]
+                }
+            })
+            .collect();
+        let out = super::blurred(&rgba, side as u32);
+        let n = super::WASH as usize;
+        assert_eq!(out.len(), n * n * 4);
+        let row: Vec<_> = out[..n * 4].chunks(4).map(|p| (p[0], p[2])).collect();
+        assert!(row[0].0 > row[0].1 && row[n - 1].1 > row[n - 1].0);
+        let step = row.windows(2).map(|p| p[0].0.abs_diff(p[1].0)).max();
+        assert!(step < Some(24), "an edge is left: {step:?}");
+    }
+
     fn dummy(side: u32) -> Option<Decoded> {
         let rgba = vec![255u8; (side as usize) * (side as usize) * 4];
         let bytes = rgba.len();
         let large = side >= LARGE;
         Some(Decoded {
             px: Pixels::from_rgba(side, side, rgba),
+            wash: None,
             palette: large.then(Palette::default),
             bytes,
         })

@@ -1,7 +1,7 @@
-//! KDE Plasma window buttons in Lyra's top bar, in place of Rune's round GNOME-style ones
-//! (`app::FrameLaunch::breeze`), and the glass capsule behind whichever window buttons show.
+//! Lyra's own window buttons on Linux, in place of Rune's round grey ones: three lights as on macOS
+//! at the leading edge, or Breeze's buttons at the trailing edge on KDE Plasma.
 //!
-//! They are drawn as Breeze draws them (`kdecoration/breezebutton.cpp`): bare symbols on its
+//! Breeze's are drawn as Breeze draws them (`kdecoration/breezebutton.cpp`): bare symbols on its
 //! 18-point grid, a circle under the pointer filled with the text colour (light red for close)
 //! with the symbol in the background colour, darker while pressed. The symbols are stroked as
 //! heavily as Lyra's own icons, and the row mirrors the back/forward capsule across the window:
@@ -14,7 +14,7 @@ use rune::{Anim, Color, Curve, El, Icon, Spring, Tx, el, icon, row};
 use crate::app::Lyra;
 use crate::theme::{self, Theme};
 
-use super::kit::{Tint, glass};
+use super::kit::{ChildOpt, Tint, glass};
 use super::{INSET, TOP};
 
 /// One button's cell, a back/forward segment's size: its symbol's centre is the cell's.
@@ -26,6 +26,9 @@ const CIRCLE: f32 = 24.0;
 /// The symbol's box: Breeze's 18-point grid drawn at the size of Lyra's 15-point icons.
 const SYMBOL: f32 = 16.0;
 
+/// The centre line of the window's top bar: the back/forward capsule's.
+pub const BAR_CENTRE: f32 = INSET + H / 2.0;
+
 /// Breeze's buttons, in their default order on the titlebar's right. Rune reads KWin's button
 /// layout only for its own buttons, so a custom layout in `kwinrc` isn't followed here.
 const BUTTONS: [CaptionButton; 3] = [
@@ -34,10 +37,12 @@ const BUTTONS: [CaptionButton; 3] = [
     CaptionButton::Close,
 ];
 
-/// Rune's round caption buttons, as its frame draws them where Lyra keeps them (GNOME, or Lyra's
-/// frame on another desktop): a row of 34-point cells, each centred in the titlebar's height,
-/// this far from the window's edge.
-const ROUND_PAD: f32 = 7.0;
+/// A light, the cell that takes its clicks, and where the first cell starts.
+/// The first light is as far from the window's side as from its top, so it follows the sidebar's
+/// round corner.
+const LIGHT: f32 = 14.0;
+const LIGHT_CELL: f32 = 24.0;
+const LIGHTS_X: f32 = BAR_CENTRE - LIGHT_CELL / 2.0;
 
 /// `#da4453`, Breeze's negative text: the close button's red.
 const RED: u32 = 0xDA44_53FF;
@@ -49,7 +54,7 @@ const RED_DARK: u32 = 0x6D22_29FF;
 /// What the buttons sit over, which decides where they line up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
-    /// The window's top bar: on the back/forward capsule's centre line (top 9, 34 tall), the
+    /// The window's top bar: on the back/forward capsule's centre line, the
     /// capsule's backdrop 10 from the window's edge, the close symbol's centre 28 from it.
     TopBar,
     /// Full-screen Now Playing: on its top bar's centre line, mirroring its 34-point close
@@ -60,7 +65,7 @@ pub enum Place {
 impl Place {
     fn centre_y(self) -> f32 {
         match self {
-            Place::TopBar => TOP / 2.0,
+            Place::TopBar => BAR_CENTRE,
             Place::NowPlaying => (TOP + 6.0) / 2.0,
         }
     }
@@ -99,6 +104,37 @@ macro_rules! breeze_symbol {
         };
     };
 }
+
+macro_rules! light_symbol {
+    ($name:ident, $id:literal, $body:literal) => {
+        static $name: Icon = Icon {
+            name: $id,
+            view: 14.0,
+            body: $body,
+        };
+    };
+}
+
+light_symbol!(
+    LIGHT_CLOSE,
+    "light-close",
+    r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4.9 4.9L9.1 9.1M9.1 4.9L4.9 9.1"/>"#
+);
+light_symbol!(
+    LIGHT_MINIMIZE,
+    "light-minimize",
+    r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4 7H10"/>"#
+);
+light_symbol!(
+    LIGHT_ZOOM,
+    "light-zoom",
+    r#"<path fill="currentColor" d="M5.5 4H9.2Q10 4 10 4.8V8.5ZM4 5.5V9.2Q4 10 4.8 10H8.5Z"/>"#
+);
+light_symbol!(
+    LIGHT_RESTORE,
+    "light-restore",
+    r#"<path fill="currentColor" d="M7 2.5V6.2Q7 7 7.8 7H11.5ZM2.5 7H6.2Q7 7 7 7.8V11.5Z"/>"#
+);
 
 breeze_symbol!(
     MINIMIZE,
@@ -179,23 +215,6 @@ pub fn buttons(
     )
 }
 
-/// The glass capsule behind Rune's own round caption buttons, which take `room` points from the
-/// window's leading edge, or its trailing edge, of the top bar. Rune draws its buttons over the
-/// whole view, so the capsule goes under them wherever the view puts it.
-pub fn round_backdrop(s: &Lyra, room: f32, leading: bool, t: Theme) -> El {
-    let (left, right) = if leading {
-        (Some(ROUND_PAD), None)
-    } else {
-        (None, Some(ROUND_PAD))
-    };
-    scroll_glass(
-        s,
-        el().pin(left, Some(TOP / 2.0 - H / 2.0), right, None)
-            .size((room - ROUND_PAD).max(0.0), H),
-        t,
-    )
-}
-
 /// `e` as the capsule behind window buttons: the back/forward capsule's glass, faded in as the
 /// page scrolls content under the top bar and out as it returns to the top. The spring rounds
 /// off a wheel's jumps.
@@ -223,34 +242,63 @@ pub fn follow_scroll(s: &Lyra) -> impl Fn(rune::ScrollPos) + 'static {
     }
 }
 
-fn button(s: &Lyra, b: CaptionButton, maximized: bool, t: Theme) -> El {
-    let hovered = s.caption_hover == Some(b);
-    // An inactive window's symbols dim, as Breeze's do.
-    let fg = if s.window_focused { t.text } else { t.text3 };
-    let (fill, pressed) = match b {
-        CaptionButton::Close => (
-            Color::srgba(if s.window_focused { RED_LIGHT } else { RED }),
-            Color::srgba(RED_DARK),
-        ),
-        _ => (fg, t.bg.mix(fg, 0.3)),
+/// Points `n` lights take from the window's leading edge.
+pub fn lights_width(n: usize) -> f32 {
+    LIGHTS_X + LIGHT_CELL * n as f32
+}
+
+/// macOS's lights for the `shown` buttons, in the window's top leading corner. They are grey in a
+/// window that is not in front, and the one under the pointer shows its symbol.
+pub fn lights(s: &Lyra, place: Place, shown: &[CaptionButton], maximized: bool, t: Theme) -> El {
+    let light = |b: CaptionButton| {
+        let (key, dark, bright, symbol) = match b {
+            CaptionButton::Close => ("light-close", 0xE9524A, 0xFE6254, &LIGHT_CLOSE),
+            CaptionButton::Minimize => ("light-minimize", 0xF1AE1B, 0xFDC92D, &LIGHT_MINIMIZE),
+            CaptionButton::Maximize if maximized => {
+                ("light-zoom", 0x59C837, 0x28D33F, &LIGHT_RESTORE)
+            }
+            CaptionButton::Maximize => ("light-zoom", 0x59C837, 0x28D33F, &LIGHT_ZOOM),
+        };
+        let rgb: u32 = match (s.window_focused, t.dark) {
+            (true, true) => dark,
+            (true, false) => bright,
+            (false, true) => 0x5D5D5D,
+            (false, false) => 0xCECECE,
+        };
+        // Symbols are half as bright as their light.
+        let ink = Color::srgb((rgb >> 1) & 0x7F7F7F);
+        let dot = el()
+            .size(LIGHT, LIGHT)
+            .radius(LIGHT / 2.0)
+            .fill(Color::srgb(rgb))
+            .child_opt((s.caption_hover == Some(b)).then(|| icon(symbol, LIGHT).color(ink)));
+        wired(row().key(key).size(LIGHT_CELL, H).center(), b, maximized)
+            .press_brightness(0.8)
+            .child(dot)
     };
-    let (key, label, symbol) = match b {
-        CaptionButton::Minimize => ("breeze-minimize", "Minimize", &MINIMIZE),
-        CaptionButton::Maximize if maximized => ("breeze-maximize", "Restore", &RESTORE),
-        CaptionButton::Maximize => ("breeze-maximize", "Maximize", &MAXIMIZE),
-        CaptionButton::Close => ("breeze-close", "Close", &CLOSE),
-    };
-    let circle = el()
-        .key(key)
-        .size(CIRCLE, CIRCLE)
-        .radius(CIRCLE / 2.0)
-        .center()
-        .role("button")
-        .label(label)
+    let order = [
+        CaptionButton::Close,
+        CaptionButton::Minimize,
+        CaptionButton::Maximize,
+    ];
+    row()
+        .key("lights")
+        .pin(Some(LIGHTS_X), Some(place.centre_y() - H / 2.0), None, None)
+        .role("group")
+        .label("Window controls")
+        .children(order.into_iter().filter(|b| shown.contains(b)).map(light))
+}
+
+/// `e` as the window button `b`.
+fn wired(e: El, b: CaptionButton, maximized: bool) -> El {
+    e.role("button")
+        .label(match b {
+            CaptionButton::Minimize => "Minimize",
+            CaptionButton::Maximize if maximized => "Restore",
+            CaptionButton::Maximize => "Maximize",
+            CaptionButton::Close => "Close",
+        })
         .focusable(false)
-        .fill(if hovered { fill } else { Color::TRANSPARENT })
-        .press_fill(pressed)
-        .motion(theme::SNAP)
         .on_hover_change(move |s: &mut Lyra, on: bool, _: &mut Tx| {
             if on {
                 s.caption_hover = Some(b);
@@ -266,6 +314,31 @@ fn button(s: &Lyra, b: CaptionButton, maximized: bool, t: Theme) -> El {
                 CaptionButton::Close => tx.close_window(),
             }
         })
+}
+
+fn button(s: &Lyra, b: CaptionButton, maximized: bool, t: Theme) -> El {
+    let hovered = s.caption_hover == Some(b);
+    // An inactive window's symbols dim, as Breeze's do.
+    let fg = if s.window_focused { t.text } else { t.text3 };
+    let (fill, pressed) = match b {
+        CaptionButton::Close => (
+            Color::srgba(if s.window_focused { RED_LIGHT } else { RED }),
+            Color::srgba(RED_DARK),
+        ),
+        _ => (fg, t.bg.mix(fg, 0.3)),
+    };
+    let (key, symbol) = match b {
+        CaptionButton::Minimize => ("breeze-minimize", &MINIMIZE),
+        CaptionButton::Maximize if maximized => ("breeze-maximize", &RESTORE),
+        CaptionButton::Maximize => ("breeze-maximize", &MAXIMIZE),
+        CaptionButton::Close => ("breeze-close", &CLOSE),
+    };
+    let circle = wired(el().key(key).size(CIRCLE, CIRCLE), b, maximized)
+        .radius(CIRCLE / 2.0)
+        .center()
+        .fill(if hovered { fill } else { Color::TRANSPARENT })
+        .press_fill(pressed)
+        .motion(theme::SNAP)
         .child(icon(symbol, SYMBOL).color(if hovered { t.bg } else { fg }));
     row().size(CELL, H).center().child(circle)
 }

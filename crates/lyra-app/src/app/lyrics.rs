@@ -6,79 +6,105 @@ use lyra_core::Lyrics;
 use rune::Tx;
 
 use super::{Load, Lyra, Panel};
+use crate::ui::mini::MiniStyle;
 
-/// A single eased movement across the cue. Short lines share their available
-/// time between the incoming and outgoing movements so the two never overlap.
+/// One automatic scroll in flight. The column already rests on `to`; every line closes the
+/// distance on its own spring, a beat after the line above it, as Apple Music moves them.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Glide {
-    from: usize,
-    fraction: f32,
+pub struct Move {
+    pub from: usize,
+    pub to: usize,
+    at: f64,
 }
 
-fn timing(ly: &Lyrics, i: usize) -> (f64, f64) {
+impl Move {
+    /// Stiffness of the critically damped spring, in radians per second.
+    const SPRING: f64 = 15.0;
+    /// Seconds between one line setting off and the next.
+    const STAGGER: f64 = 0.055;
+    /// Lines past this many are off screen and set off together.
+    const ROWS: usize = 9;
+    const SECS: f64 = Self::ROWS as f64 * Self::STAGGER + 0.6;
+
+    /// How much of the way line `i` still has to go: 1 when the move starts, 0 at rest.
+    pub fn left(self, i: usize, now: f64) -> f32 {
+        // A jump to a distant line moves the column as one.
+        let row = if self.from.abs_diff(self.to) > 3 {
+            0
+        } else {
+            i.saturating_sub(self.from.min(self.to)).min(Self::ROWS)
+        };
+        let t = (now - self.at - row as f64 * Self::STAGGER).max(0.0) * Self::SPRING;
+        ((1.0 + t) * (-t).exp()) as f32
+    }
+}
+
+/// When the column sets off for line `i`: just ahead of its cue, sooner after a long line.
+fn sets_off(ly: &Lyrics, i: usize) -> f64 {
     let cue = ly.lines[i].start_ms as f64;
     let before = cue - ly.lines[i - 1].start_ms as f64;
-    let after = ly
-        .lines
-        .get(i + 1)
-        .map_or(1000.0, |l| l.start_ms as f64 - cue);
-    (
-        cue - (before.max(0.0) * 0.36).min(230.0),
-        cue + (after.max(0.0) * 0.64).min(410.0),
-    )
-}
-
-fn glide_at(ly: &Lyrics, current: usize, pos: f64) -> Option<Glide> {
-    for i in [current, current + 1] {
-        if i == 0 || i >= ly.lines.len() {
-            continue;
-        }
-        let (start, end) = timing(ly, i);
-        if start <= pos && pos < end {
-            let f = ((pos - start) / (end - start)) as f32;
-            return Some(Glide {
-                from: i - 1,
-                fraction: f * f * (3.0 - 2.0 * f),
-            });
-        }
-    }
-    None
+    cue - (before.max(0.0) * 0.36).min(230.0)
 }
 
 impl Lyra {
-    pub(super) fn update_lyric_glide(&mut self, pos: f64, playing: bool, tx: &mut Tx) -> bool {
-        let next = if !self.reduce_motion
-            && self.lyrics_on_screen()
-            && !self.lyric_hand.held(self.clock)
-        {
-            self.lyric_line
-                .and_then(|i| glide_at(self.current_lyrics()?, i, pos))
-        } else {
-            None
-        };
-        if next.is_some() && playing {
+    /// The line the column rests on: the sung one, or the next once it is about to start.
+    fn lyric_rest_at(&self, pos: f64) -> Option<usize> {
+        let line = self.lyric_line?;
+        let ly = self.current_lyrics()?;
+        let next = line + 1;
+        let early = !self.reduce_motion && next < ly.lines.len() && pos >= sets_off(ly, next);
+        Some(if early { next } else { line })
+    }
+
+    pub(super) fn update_lyric_moves(&mut self, pos: f64, tx: &mut Tx) -> bool {
+        let now = self.clock;
+        let before = self.lyric_moves.len();
+        let rest = self.lyric_rest_at(pos);
+        // The scroller springs back by itself from where a hand left it.
+        let by_hand = self.lyric_was_held || self.lyric_hand.held(now);
+        let still = by_hand || self.reduce_motion;
+        self.lyric_moves
+            .retain(|m| !still && now - m.at < Move::SECS);
+        let mut changed = self.lyric_moves.len() != before;
+        if rest != self.lyric_rest {
+            if let (Some(from), Some(to)) = (self.lyric_rest, rest)
+                && !by_hand
+                && !self.reduce_motion
+            {
+                self.lyric_moves.push(Move { from, to, at: now });
+            }
+            self.lyric_rest = rest;
+            self.lyric_scroll_pending = true;
+            changed = true;
+        }
+        if !self.lyric_moves.is_empty() {
             tx.wake_after(Duration::ZERO);
         }
-        if next == self.lyric_glide {
-            return false;
-        }
-        self.lyric_glide = next;
-        self.lyric_scroll_pending = true;
-        true
+        changed
     }
 
-    /// Focus and scroll share one playhead, including when playback pauses.
-    pub fn lyric_transition(&self) -> Option<(usize, f32)> {
-        self.lyric_glide.map(|g| (g.from, g.fraction))
+    /// How far each move in flight takes the column, given where it rests for each line.
+    pub fn lyric_steps(&self, y: impl Fn(usize) -> f32) -> Vec<f32> {
+        self.lyric_moves
+            .iter()
+            .map(|m| y(m.to) - y(m.from))
+            .collect()
     }
 
-    fn lyric_target(&self, current: usize, y: impl Fn(usize) -> f32) -> f32 {
-        if let Some(g) = self.lyric_glide {
-            let start = y(g.from);
-            start + (y(g.from + 1) - start) * g.fraction
-        } else {
-            y(current)
-        }
+    /// How far line `i` still is from its place, `steps` being [`Self::lyric_steps`].
+    pub fn lyric_offset(&self, i: usize, steps: &[f32]) -> f32 {
+        self.lyric_moves
+            .iter()
+            .zip(steps)
+            .map(|(m, step)| step * m.left(i, self.clock))
+            .sum()
+    }
+
+    /// Forgets where the column was, for a new song or once the lyrics leave the screen.
+    pub(super) fn reset_lyric_rest(&mut self) {
+        self.lyric_line = None;
+        self.lyric_rest = None;
+        self.lyric_moves.clear();
     }
 
     pub fn current_lyrics(&self) -> Option<&Lyrics> {
@@ -179,7 +205,7 @@ impl Lyra {
             let next_i = self.lyric_line.map_or(0, |i| i + 1);
             let next_start = ly.lines.get(next_i)?.start_ms as f64;
             let wake_at = if !self.reduce_motion && next_i > 0 {
-                let (start, _) = timing(ly, next_i);
+                let start = sets_off(ly, next_i);
                 if start > pos { start } else { next_start }
             } else {
                 next_start
@@ -209,11 +235,11 @@ impl Lyra {
                 .or_else(next_line_wake);
             return (Some(fill), wake.filter(|_| playing));
         }
-        // Between words nothing moves, so sleep until the next one.
+        // Once the last word has settled nothing moves, so sleep until the next one.
         let sung = l
             .words
             .iter()
-            .any(|w| (w.start_ms as f64..w.end_ms as f64).contains(&pos));
+            .any(|w| (w.start_ms as f64..crate::ui::lyrics::settles_at(w)).contains(&pos));
         let wake = match next {
             _ if !playing => None,
             _ if sung => Some(Duration::ZERO),
@@ -249,7 +275,7 @@ impl Lyra {
         self.follow_lyrics(tx);
     }
 
-    /// Follow the interpolated line anchor, including during untimed word gaps.
+    /// Puts the column on the line it rests on.
     /// A recent hand scroll leaves the request pending instead.
     pub fn follow_lyrics(&mut self, tx: &mut Tx) {
         if self.lyric_hand.held(self.clock) {
@@ -257,7 +283,11 @@ impl Lyra {
             return;
         }
         let done = if self.mini.active {
-            self.mini.panel != Panel::Lyrics || self.follow_drawer_lyrics(tx)
+            self.mini.panel != Panel::Lyrics
+                || match self.mini.style {
+                    MiniStyle::Square => self.follow_fs_lyrics(tx),
+                    MiniStyle::Strip => self.follow_drawer_lyrics(tx),
+                }
         } else if self.fullscreen {
             self.fs_panel != Panel::Lyrics || self.follow_fs_lyrics(tx)
         } else if self.panel == Panel::Lyrics {
@@ -271,7 +301,7 @@ impl Lyra {
     }
 
     fn scroll_lyrics(&self, tx: &mut Tx, key: &str, y: f32) {
-        if self.reduce_motion || self.lyric_glide.is_some() {
+        if self.reduce_motion || !self.lyric_moves.is_empty() {
             tx.scroll_to_instant(key, 0.0, y);
         } else {
             tx.scroll_to_with(key, 0.0, y, rune::Spring::new(0.56, 0.0));
@@ -284,28 +314,26 @@ impl Lyra {
         if self.fs_lyric_w < 1.0 || self.fs_lyric_h < 1.0 {
             return false;
         }
-        let (Some(i), Some(lyrics)) = (self.lyric_line, self.current_lyrics()) else {
+        let (Some(i), Some(lyrics)) = (self.lyric_rest, self.current_lyrics()) else {
             return true;
         };
         if !lyrics.synced {
             return true;
         }
-        let y = self.lyric_target(i, |n| {
-            ly::fs_scroll_y(
-                lyrics,
-                self.fs_lyric_w,
-                self.fs_lyric_h,
-                n,
-                self.lyrics_type(),
-            )
-        });
+        let y = ly::fs_scroll_y(
+            lyrics,
+            self.fs_lyric_w,
+            self.fs_lyric_h,
+            i,
+            self.lyrics_type(),
+        );
         self.scroll_lyrics(tx, ly::FS_SCROLL, y);
         true
     }
 
     fn follow_drawer_lyrics(&self, tx: &mut Tx) -> bool {
         use crate::ui::lyrics as ly;
-        let (Some(i), Some(lyrics)) = (self.lyric_line, self.current_lyrics()) else {
+        let (Some(i), Some(lyrics)) = (self.lyric_rest, self.current_lyrics()) else {
             return true;
         };
         if !lyrics.synced {
@@ -319,9 +347,7 @@ impl Lyra {
             crate::ui::INSPECTOR_W
         };
         let w = (drawer_w - 2.0 * ly::DRAWER_PAD_X).max(120.0);
-        let y = self.lyric_target(i, |n| {
-            ly::drawer_scroll_y(lyrics, w, self.drawer_lyric_h, n, self.lyrics_type())
-        });
+        let y = ly::drawer_scroll_y(lyrics, w, self.drawer_lyric_h, i, self.lyrics_type());
         self.scroll_lyrics(tx, "drawer-scroll", y);
         true
     }
@@ -378,29 +404,38 @@ mod tests {
     }
 
     #[test]
-    fn glide_crosses_cue_without_a_jump_and_finishes_on_the_anchor() {
+    fn lines_follow_one_another_and_none_of_them_jumps() {
         let mut app = player();
         app.play_tracks(vec![song("a", 180_000)], Start::Track(0));
         app.panel = Panel::Lyrics;
         let mut tx = Tx::default();
-        let mut samples = Vec::new();
-        for ms in (3750..=4450).step_by(10) {
+        let place = |i: usize| i as f32 * 110.0;
+        let mut seen: Vec<[f32; 3]> = Vec::new();
+        for ms in (3_700..=5_200).step_by(8) {
+            app.clock = f64::from(ms) / 1000.0;
             let pos = f64::from(ms);
             app.lyric_line = app.lyric_index(pos);
-            app.update_lyric_glide(pos, true, &mut tx);
-            samples.push(app.lyric_target(app.lyric_line.unwrap(), |i| i as f32 * 110.0));
+            app.update_lyric_moves(pos, &mut tx);
+            let column = place(app.lyric_rest.unwrap());
+            seen.push(
+                [0, 1, 2].map(|i| place(i) - column + app.lyric_offset(i, &app.lyric_steps(place))),
+            );
         }
-        assert_eq!(samples[0], 0.0);
-        assert_eq!(samples.last(), Some(&110.0));
-        assert!(
-            samples
-                .windows(2)
-                .all(|pair| (0.0..3.0).contains(&(pair[1] - pair[0])))
-        );
-        assert!((25.0..45.0).contains(&samples[25]));
+        assert_eq!(seen[0], [0.0, 110.0, 220.0]);
+        assert_eq!(*seen.last().unwrap(), [-110.0, 0.0, 110.0]);
+        for pair in seen.windows(2) {
+            for (a, b) in pair[0].iter().zip(pair[1]) {
+                assert!((-0.01..8.0).contains(&(a - b)), "a line jumped {}", a - b);
+            }
+        }
+        let halfway = |i: usize| seen.iter().position(|y| y[i] < place(i) - 55.0).unwrap();
+        assert!(halfway(0) < halfway(1) && halfway(1) < halfway(2));
+
         app.reduce_motion = true;
-        app.update_lyric_glide(4000.0, true, &mut tx);
-        assert!(app.lyric_glide.is_none());
+        app.clock += 4.0;
+        app.lyric_line = Some(2);
+        app.update_lyric_moves(8_100.0, &mut tx);
+        assert!(app.lyric_moves.is_empty());
     }
 
     #[test]
@@ -446,9 +481,10 @@ mod tests {
         app.lyric_line = Some(0);
         let wake = |pos| app.lyric_fill(pos, true).1;
         assert_eq!(wake(1_200.0), Some(Duration::ZERO));
-        assert_eq!(wake(1_400.0), Some(Duration::from_millis(600)));
+        assert_eq!(wake(1_500.0), Some(Duration::ZERO), "still settling");
+        assert_eq!(wake(1_800.0), Some(Duration::from_millis(200)));
         assert_eq!(wake(2_000.0), Some(Duration::ZERO));
-        assert_eq!(wake(2_700.0), None, "the last word is lit");
+        assert_eq!(wake(2_800.0), None, "the last word is lit");
     }
 
     #[test]
@@ -475,7 +511,7 @@ mod tests {
         app.tick(1.0, &mut tx);
         assert!(app.lyric_line.is_some());
         assert!(!app.lyric_scroll_pending);
-        // The follow above armed the next hand-scroll report; a glide clears that.
+        // The follow above armed the next hand-scroll report; a move clears that.
         app.lyric_hand.note(false, 1.0);
         app.lyric_hand.note(true, 1.0);
         app.progress.sync(13_000.0, 180_000.0, true, 3.0);

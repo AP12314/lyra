@@ -209,8 +209,10 @@ impl Lyra {
     // ── MiniPlayer, notifications, window title & system tray ───────────────
 
     pub fn set_window_handle(&mut self, wh: WindowHandle) {
-        if self.mini.active && self.mini.on_top {
-            wh.set_always_on_top(true);
+        if self.mini.active {
+            wh.set_always_on_top(self.mini.on_top);
+            let (min, max) = self.mini.limits();
+            wh.set_size_limits(Some(min), Some(max));
         }
         self.window_handle = Some(wh);
     }
@@ -242,11 +244,13 @@ impl Lyra {
             self.lyrics_options_open = false;
             self.font_menu = None;
             self.playlist_menu = None;
-            if tx.window_maximized() {
+            self.mini_from_maximized = tx.window_maximized();
+            if self.mini_from_maximized {
                 tx.toggle_maximized();
+                self.mini_waits = true;
+            } else {
+                self.fit_mini(tx);
             }
-            tx.set_window_size_limits(Some(crate::ui::mini::MIN_SIZE), None);
-            tx.resize_window(self.mini.target_size());
             if let Some(wh) = &self.window_handle {
                 wh.set_always_on_top(self.mini.on_top);
             }
@@ -257,19 +261,27 @@ impl Lyra {
             }
             tx.set_window_size_limits(Some((560.0, 520.0)), None);
             let scale = tx.scale().max(1.0);
-            if let Some((x, y, w, h, maximized)) = self.window {
+            if let Some((x, y, w, h, _)) = self.window {
                 let lw = (w as f32 / scale).max(560.0);
                 let lh = (h as f32 / scale).max(520.0);
                 tx.set_window_frame([x as f32 / scale, y as f32 / scale, lw, lh]);
-                if maximized && !tx.window_maximized() {
-                    tx.toggle_maximized();
-                }
             } else {
                 tx.resize_window((1440.0, 900.0));
+            }
+            // Wayland tells no window where it is, so `window` can be missing there.
+            let maximized = self.window.is_some_and(|w| w.4) || self.mini_from_maximized;
+            if maximized && !tx.window_maximized() {
+                tx.toggle_maximized();
             }
         }
         self.sync_tray();
         self.save_soon();
+    }
+
+    fn fit_mini(&self, tx: &mut Tx) {
+        let (min, max) = self.mini.limits();
+        tx.set_window_size_limits(Some(min), Some(max));
+        tx.resize_window(self.mini.target_size());
     }
 
     pub fn set_mini_style(&mut self, style: MiniStyle, tx: &mut Tx) {
@@ -278,7 +290,7 @@ impl Lyra {
         }
         self.mini.style = style;
         if self.mini.active {
-            tx.resize_window(self.mini.target_size());
+            self.fit_mini(tx);
         }
         self.save_soon();
     }
@@ -302,7 +314,7 @@ impl Lyra {
         if self.mini.panel != next {
             self.mini.panel = next;
             if self.mini.active {
-                tx.resize_window(self.mini.target_size());
+                self.fit_mini(tx);
             }
         }
     }
@@ -323,6 +335,14 @@ impl Lyra {
     }
 
     pub fn sync_desktop(&mut self, tx: &mut Tx) {
+        // The desktop gives a window that stops being maximized its old size back, so the
+        // MiniPlayer can only ask for its own once that is done.
+        if self.mini_waits && !tx.window_maximized() {
+            self.mini_waits = false;
+            if self.mini.active {
+                self.fit_mini(tx);
+            }
+        }
         if !window_title_matches(&self.last_window_title, self.now.as_ref()) {
             let title = format_window_title(self.now.as_ref());
             self.last_window_title = title.clone();
@@ -421,13 +441,6 @@ impl FrameLaunch {
             own_frame: wants_own_frame(pref),
             forced: forced_frame(std::env::var("RUNE_LINUX_FRAME").ok().as_deref()),
         }
-    }
-
-    /// Whether Lyra hides Rune's caption buttons for its own Breeze ones when the window opens:
-    /// on KDE Plasma, when Rune is expected to draw the frame. The view then follows what Rune
-    /// actually chose (`ui::view`).
-    pub fn breeze(&self) -> bool {
-        self.kde && self.forced.unwrap_or(self.own_frame)
     }
 }
 
@@ -538,20 +551,6 @@ mod frame_tests {
         // `RUNE_LINUX_FRAME` decides.
         assert!(!frame_choice(false, false, Some(false)));
         assert!(!frame_choice(true, true, Some(true)));
-    }
-
-    #[test]
-    fn breeze_buttons_only_on_kde_with_lyras_frame() {
-        let launch = |kde, own_frame, forced| FrameLaunch {
-            kde,
-            own_frame,
-            forced,
-        };
-        assert!(launch(true, true, None).breeze());
-        assert!(!launch(true, false, None).breeze());
-        assert!(launch(true, false, Some(true)).breeze());
-        assert!(!launch(true, true, Some(false)).breeze());
-        assert!(!launch(false, true, None).breeze());
     }
 }
 

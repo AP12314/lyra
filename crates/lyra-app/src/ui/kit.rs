@@ -364,6 +364,22 @@ pub fn accent_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) ->
     )
 }
 
+/// The one Play button of a page: a pill in the text colour, so it stands out on any cover tint.
+pub fn play_btn(key: &str, t: Theme) -> El {
+    pill_btn(
+        key,
+        Some(&icons::PLAY),
+        "Play",
+        18.0,
+        t.text,
+        t.bg,
+        t.bg.alpha(0.10),
+        t.bg.alpha(0.18),
+        None,
+    )
+    .radius(17.0)
+}
+
 pub fn secondary_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) -> El {
     pill_btn(
         key,

@@ -8,7 +8,7 @@ The Windows port came after this audit. Its `unsafe` code is listed in section 4
 
 ## 1. Executive Summary
 
-Lyra is a native desktop client for Apple Music written in Rust (`edition = 2024`, MSRV `1.99`). Its architecture isolates unsafe FFI into `lyra-fairplay` and minimal Unix terminal/signal syscalls into `crates/lyra-cli/src/term.rs`, while on Linux all other library crates enforce `#![forbid(unsafe_code)]` and the desktop binary crate (`lyra-app`) contains zero `unsafe` code. Windows needs more of it (section 4.3):
+Lyra is a native desktop client for Apple Music written in Rust (`edition = 2024`, MSRV `1.99`). Its architecture isolates unsafe FFI into `lyra-fairplay` and minimal Unix terminal/signal syscalls into `crates/lyra-cli/src/term.rs`, while on Linux all other library crates enforce `#![forbid(unsafe_code)]` and the desktop binary crate (`lyra-app`) contains one `unsafe` block, which sets an environment variable at the start of `main`. Windows needs more of it (section 4.3):
 
 | Crate | `unsafe` Posture | Security-Relevant Surfaces |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ Lyra is a native desktop client for Apple Music written in Rust (`edition = 2024
 | `lyra-apple` | `#![forbid(unsafe_code)]` | `amp-api` HTTPS client, developer JWT scraping/cache, listening history spool |
 | `lyra-mpris` | `#![forbid(unsafe_code)]` | Session D-Bus `org.mpris.MediaPlayer2.lyra` + `org.lyra.Control` interfaces |
 | `lyra-scrobble` | `#![forbid(unsafe_code)]` | HTTPS-only Last.fm API 2.0 client (`max_redirects(0)`) & offline scrobble queue |
-| `lyra-app` | Zero `unsafe` blocks on Linux; one on Windows, in `discord.rs` | Credential fallback store, prefs, Discord IPC, self-updater, external URL opener, FairPlay setup, notifications, tray, keep-awake |
+| `lyra-app` | One `unsafe` block on Linux, in `main.rs`: it sets an environment variable before any other thread starts; one on Windows, in `discord.rs` | Credential fallback store, prefs, Discord IPC, self-updater, external URL opener, FairPlay setup, notifications, tray, keep-awake |
 | `lyra-cli` | Isolated to `src/term.rs` (Unix `termios`/`ioctl`/`poll`/`read`/`sigaction`); all other modules safe Rust | Session D-Bus client (`org.mpris.MediaPlayer2.lyra` / `org.lyra.Control`), terminal raw-mode & `SIGTERM` cleanup, ANSI/control-char output sanitization, saved credential reader |
 | `lyra-fairplay` | `#![warn(clippy::undocumented_unsafe_blocks)]` + C (`guard.c`) + AArch64 asm (`sret_aarch64.S`) | `libhybris` Android `.so` loader (incl. experimental 16 KiB-page ARM64 patch), C++ ABI bridge, Apple ID/2FA sign-in, `getaddrinfo` hook, session storage |
 | `lyra-bionic` | Windows only; `unsafe` in every module except `lib.rs` | Loads and runs Apple's Android x86-64 libraries on Windows |
@@ -74,7 +74,7 @@ This audit identified and remediated **13 concrete security findings** across ar
 
 ## 4. `unsafe` & C/Assembly FFI Surface Inventory
 
-All production `unsafe` code in the Linux build is confined to `crates/lyra-fairplay/` (compiled with `#![warn(clippy::undocumented_unsafe_blocks)]`), `crates/lyra-cli/src/term.rs` (Unix terminal raw-mode and signal restoration), two small C files (`guard.c`, `stub.c`), and one AArch64 assembly trampoline (`sret_aarch64.S`). One test-only `unsafe impl GlobalAlloc` exists in `crates/lyra-audio/tests/hot_paths.rs` for allocation counting during tests.
+All production `unsafe` code in the Linux build is confined to `crates/lyra-fairplay/` (compiled with `#![warn(clippy::undocumented_unsafe_blocks)]`), `crates/lyra-cli/src/term.rs` (Unix terminal raw-mode and signal restoration), one `std::env::set_var` at the start of `crates/lyra-app/src/main.rs`, two small C files (`guard.c`, `stub.c`), and one AArch64 assembly trampoline (`sret_aarch64.S`). One test-only `unsafe impl GlobalAlloc` exists in `crates/lyra-audio/tests/hot_paths.rs` for allocation counting during tests.
 
 ### 4.1 Rust `unsafe` Inventory (`crates/lyra-fairplay/src/` & `crates/lyra-cli/src/term.rs`)
 

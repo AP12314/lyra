@@ -9,6 +9,7 @@ use rune::Tx;
 use super::{LibTab, Load, Lyra, Page, Panel, PendingPlay};
 use crate::queue::{QueueEdit, Repeat, Start};
 use crate::ui::menu::MenuTarget;
+use crate::ui::mini::MiniStyle;
 
 /// Status polls that fail in a row before the transport is shown as stopped.
 const STATUS_FAILURES: u8 = 3;
@@ -358,8 +359,7 @@ impl Lyra {
         };
         self.progress
             .sync(start_ms as f64, track.duration_ms as f64, false, self.clock);
-        self.lyric_line = None;
-        self.lyric_glide = None;
+        self.reset_lyric_rest();
         self.lyric_hand.clear();
         self.lyric_was_held = false;
         self.lyric_scroll_pending = true;
@@ -704,7 +704,6 @@ impl Lyra {
         self.progress.pin_seek(ms);
         self.end_mix();
         self.ended_handled = false;
-        self.lyric_glide = None;
         self.lyric_line = self.lyric_index(ms);
         self.lyric_fill_ms = self.lyric_fill(ms, false).0;
         self.lyric_scroll_pending = true;
@@ -979,6 +978,14 @@ impl Lyra {
         );
     }
 
+    /// The moving light is behind everything else in the window.
+    fn light_on_screen(&self) -> bool {
+        self.fullscreen
+            || self.mini.active
+                && self.mini.style == MiniStyle::Square
+                && self.mini.panel != Panel::None
+    }
+
     /// Periodic drift checks, plus an immediate status check on output drain.
     pub fn tick(&mut self, t: f64, tx: &mut Tx) -> bool {
         self.clock = t;
@@ -1013,11 +1020,14 @@ impl Lyra {
                 self.poll_status(t);
             }
             self.progress.tick(t);
+            if playing && !self.reduce_motion && self.light_on_screen() {
+                let left = self.flow.step(t, self.be.playback.bass());
+                tx.wake_after(Duration::from_secs_f64(left));
+            }
             if !self.lyrics_on_screen() {
                 // Hidden line changes need no view commits. Recompute from the
                 // current playhead when the lyrics panel opens again.
-                self.lyric_line = None;
-                self.lyric_glide = None;
+                self.reset_lyric_rest();
                 self.lyric_fill_ms = None;
                 if let Some(delay) = self.playing_wake(t, interval) {
                     tx.wake_after(delay);
@@ -1031,9 +1041,10 @@ impl Lyra {
                 changed = true;
                 self.lyric_scroll_pending = true;
             }
-            changed |= self.update_lyric_glide(pos, playing, tx);
+            changed |= self.update_lyric_moves(pos, tx);
             let held = self.lyric_hand.held(t);
             let release = self.lyric_was_held && !held;
+            changed |= held != self.lyric_was_held;
             self.lyric_was_held = held;
             if held {
                 if playing || self.lyric_scroll_pending {
@@ -1043,9 +1054,12 @@ impl Lyra {
                 self.follow_lyrics(tx);
             }
             let (fill, lyric_wake) = self.lyric_fill(pos, playing);
-            if fill != self.lyric_fill_ms {
+            // While words are sung or lines move, nothing else does, and they need no new view.
+            let moving = !self.lyric_moves.is_empty();
+            if fill != self.lyric_fill_ms || moving {
                 self.lyric_fill_ms = fill;
-                changed = true;
+                let sung = lyric_wake == Some(Duration::ZERO) && !self.reduce_motion;
+                changed |= !((sung || moving) && crate::ui::lyrics::follow(self, pos));
             }
             if poll_active {
                 let wake = lyric_wake
@@ -1211,8 +1225,7 @@ impl Lyra {
         self.apply_cached_track_ids(&mut track);
         self.ended_handled = false;
         self.status_failures = 0;
-        self.lyric_line = None;
-        self.lyric_glide = None;
+        self.reset_lyric_rest();
         self.lyric_hand.clear();
         self.lyric_was_held = false;
         self.lyric_scroll_pending = true;

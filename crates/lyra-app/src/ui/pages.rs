@@ -1435,7 +1435,7 @@ struct Hero<'a> {
     title: &'a str,
     by: &'a str,
     by_page: Option<Page>,
-    meta: String,
+    meta: Vec<String>,
     notes: Option<&'a str>,
     art: Option<&'a lyra_core::Artwork>,
     favorite_art: bool,
@@ -1496,7 +1496,14 @@ fn hero(
         .gap(8.0)
         .center_y()
         .flex_wrap()
-        .child(text(h.meta).font(theme::SMALL_STRONG).color(t.text2))
+        .children(h.meta.into_iter().map(|m| {
+            el().h(22.0)
+                .px(9.0)
+                .center()
+                .radius(11.0)
+                .fill(t.control)
+                .child(text(m).font(theme::SMALL_STRONG).color(t.text2))
+        }))
         .child_opt(
             (h.traits.lossless || h.traits.hi_res_lossless || h.traits.atmos)
                 .then(|| kit::trait_badges("hero-badges", h.traits, t)),
@@ -1511,12 +1518,16 @@ fn hero(
         .child(
             text(h.title)
                 .key("hero-title")
-                .font(theme::ALBUM_TITLE)
+                .font(if width < 800.0 {
+                    theme::ALBUM_TITLE
+                } else {
+                    theme::HERO_TITLE
+                })
                 .color(t.text)
                 .shrink()
                 .min_w(0.0)
                 .wrap()
-                .max_lines(if stacked { 3 } else { 2 }),
+                .max_lines(3),
         )
         .child_opt(
             h.explicit
@@ -1549,16 +1560,17 @@ fn hero(
         .gap(10.0)
         .center_y()
         .child(
-            accent_btn("hero-play", Some(&icons::PLAY), "Play", t)
+            kit::play_btn("hero-play", t)
                 .min_w(btn_min_w)
                 .on_press(move |s: &mut Lyra| play(s, Start::Play)),
         )
         .child(
-            accent_btn("hero-shuffle", Some(&icons::SHUFFLE), "Shuffle", t)
+            kit::secondary_btn("hero-shuffle", Some(&icons::SHUFFLE), "Shuffle", t)
+                .radius(17.0)
                 .min_w(btn_min_w)
                 .on_press(move |s: &mut Lyra| on_play(s, Start::Shuffle)),
         )
-        .child(super::library::hero_library(h.in_library, t, on_add))
+        .child(super::library::hero_library(h.in_library, t, on_add).radius(17.0))
         .child(menu::more_button(
             format!("hero-more-{}", h.id),
             "More",
@@ -1577,11 +1589,7 @@ fn hero(
     info = if stacked {
         info.w_full()
     } else {
-        info.grow(1.0)
-            .shrink()
-            .min_h(side)
-            .justify_between()
-            .pt(6.0)
+        info.grow(1.0).shrink().min_h(side).justify_end()
     };
     (if stacked { col() } else { row() })
         .key("hero")
@@ -2192,12 +2200,12 @@ fn album_page(s: &Lyra, id: &str, lead: f32, pad: f32, trail: f32, w: f32, t: Th
     match s.albums.get(id) {
         Some(Load::Ready(a)) => {
             let total: u64 = a.tracks.iter().map(|tr| tr.duration_ms).sum();
-            let meta = match (a.genre.as_deref(), a.release_label()) {
-                (Some(g), Some(when)) => format!("{g} · {when}"),
-                (Some(g), None) => g.to_string(),
-                (None, Some(when)) => when,
-                (None, None) => String::new(),
-            };
+            let meta = a
+                .genre
+                .clone()
+                .into_iter()
+                .chain(a.release_label())
+                .collect();
             let page_id = id.to_string();
             let aid_add = a.id.clone();
             let h = hero(
@@ -2260,9 +2268,9 @@ fn playlist_page(s: &Lyra, id: &str, lead: f32, pad: f32, trail: f32, w: f32, t:
             let pid_add = p.id.clone();
             let count = p.tracks.len();
             let songs_word = if count == 1 { "song" } else { "songs" };
-            let mut meta = format!("{count} {songs_word}, {}", fmt_total(total));
+            let mut meta = vec![format!("{count} {songs_word}"), fmt_total(total)];
             if s.has_custom_order(&p.id) {
-                meta.push_str(" · Custom order on this computer");
+                meta.push("Custom order on this computer".into());
             }
             let favorite_art = kit::is_favorite_playlist_art(p)
                 && p.artwork.as_ref().is_none_or(|a| a.url_template.is_empty())

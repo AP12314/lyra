@@ -437,15 +437,17 @@ pub struct Lyra {
     pub lyric_fill_ms: Option<f64>,
     /// Set when the active line moved and the scroller has not caught up yet.
     lyric_scroll_pending: bool,
-    lyric_glide: Option<lyrics::Glide>,
+    /// The line the column rests on, a moment ahead of [`Self::lyric_line`].
+    pub lyric_rest: Option<usize>,
+    pub lyric_moves: Vec<lyrics::Move>,
     /// True after a tick that saw a hand-scroll hold, so the next quiet tick follows again.
     lyric_was_held: bool,
     /// Full-screen lyric viewport, in points, from its layout. Zero until it has been laid out.
     fs_lyric_w: f32,
     fs_lyric_h: f32,
     /// Drawer / MiniPlayer lyric viewport width & height, in logical points, from its layout.
-    drawer_lyric_w: f32,
-    drawer_lyric_h: f32,
+    pub drawer_lyric_w: f32,
+    pub drawer_lyric_h: f32,
     pub lyric_hand: crate::ui::lyrics::HandScroll,
     pub art: ArtCache,
     pub(super) art_loader: ArtLoader,
@@ -521,6 +523,11 @@ pub struct Lyra {
     pub window_focused: bool,
     /// Compact MiniPlayer state (square artwork or strip, always-on-top, drawer).
     pub mini: MiniState,
+    /// The MiniPlayer takes its size once the window is no longer maximized.
+    mini_waits: bool,
+    /// The window was maximized before it became the MiniPlayer.
+    mini_from_maximized: bool,
+    pub flow: crate::ui::flow::Flow,
     /// Desktop track-change notifications toggle (off by default).
     pub notifications: bool,
     pub discord_presence: bool,
@@ -764,7 +771,8 @@ impl Lyra {
             lyric_line: None,
             lyric_fill_ms: None,
             lyric_scroll_pending: false,
-            lyric_glide: None,
+            lyric_rest: None,
+            lyric_moves: Vec::new(),
             lyric_was_held: false,
             fs_lyric_w: 0.0,
             fs_lyric_h: 0.0,
@@ -818,6 +826,9 @@ impl Lyra {
             last_custom_lyrics_font: saved.lyrics_font.custom_name(),
             custom_fonts_loaded: false,
             window: saved.window,
+            mini_waits: false,
+            mini_from_maximized: false,
+            flow: Default::default(),
             mini: MiniState {
                 active: saved.miniplayer,
                 style: saved.miniplayer_style,

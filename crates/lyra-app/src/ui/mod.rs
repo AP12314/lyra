@@ -9,6 +9,7 @@ pub mod caption;
 mod downloads;
 mod duplicates;
 mod first_run;
+pub mod flow;
 pub mod font_menu;
 mod info;
 mod kit;
@@ -106,15 +107,20 @@ pub fn view(s: &Lyra, cx: &mut Cx<Lyra>) -> El {
     }
     let (w, h) = cx.window_size();
     let insets = frame_insets(s, cx);
-    let chrome_lead = leading_inset(insets.leading, cx.titlebar_inset());
     // Rune drew its own frame for this window (`Titlebar::own_frame`, or a compositor that draws
-    // none), not the desktop's titlebar. On KDE Plasma, Breeze buttons stand in for Rune's
-    // (`Titlebar::controls(false)` zeroes its insets).
+    // none), not the desktop's titlebar. On Linux, Lyra's window buttons stand in for Rune's
+    // (`Titlebar::controls(false)` zeroes its insets): Breeze's on KDE Plasma, else macOS's.
     let own_frame = insets.height > 0.0;
-    let breeze_frame = s.frame_launch.kde && own_frame;
-    let breeze = breeze_frame && !s.mini.active && !cx.is_full_screen();
+    let own_buttons = cfg!(target_os = "linux") && own_frame;
+    let captioned = own_buttons && !s.mini.active && !cx.is_full_screen();
+    let breeze = captioned && s.frame_launch.kde;
     let maximized = cx.is_maximized();
     let shown = caption::shown(cx.window_actions());
+    let chrome_lead = if captioned && !breeze {
+        caption::lights_width(shown.len())
+    } else {
+        leading_inset(insets.leading, cx.titlebar_inset())
+    };
     // Room the window's buttons take at the trailing edge of the top bar and of full-screen Now
     // Playing's.
     let (top_trail, chrome_trail) = if breeze {
@@ -126,7 +132,7 @@ pub fn view(s: &Lyra, cx: &mut Cx<Lyra>) -> El {
         (insets.trailing, insets.trailing)
     };
     let caption = |place: caption::Place, backdrop: bool| {
-        breeze.then(|| {
+        captioned.then(|| {
             let t = if place == caption::Place::NowPlaying {
                 // Full-screen Now Playing's chrome is always the dark glass (`fs_top_bar`).
                 let mut g = Theme::resolve(true, 1.0, s.accent);
@@ -136,7 +142,11 @@ pub fn view(s: &Lyra, cx: &mut Cx<Lyra>) -> El {
             } else {
                 t
             };
-            caption::buttons(s, place, &shown, maximized, backdrop, t)
+            if breeze {
+                caption::buttons(s, place, &shown, maximized, backdrop, t)
+            } else {
+                caption::lights(s, place, &shown, maximized, t)
+            }
         })
     };
 
@@ -154,7 +164,7 @@ pub fn view(s: &Lyra, cx: &mut Cx<Lyra>) -> El {
         cx.set_titlebar(rune::Titlebar::new(28.0).controls(false));
         return overlays(root.child(mini::view(s, w, h, t)), s, w, h, false, false, t);
     }
-    cx.set_titlebar(rune::Titlebar::new(TOP).controls(!breeze_frame));
+    cx.set_titlebar(rune::Titlebar::new(TOP).controls(!own_buttons));
     if first_run::shows(s) {
         let root = root.child(first_run::view(s, t)).child(
             el().key("drag")
@@ -270,23 +280,10 @@ pub fn view(s: &Lyra, cx: &mut Cx<Lyra>) -> El {
         crate::app::PlaybarStyle::Floating => bar_w >= 720.0,
         crate::app::PlaybarStyle::MacOs => bar_w >= 760.0,
     };
-    // The window buttons' glass, where they sit over the page rather than over the sidebar's or
-    // the inspector's glass. Rune draws its own buttons over the whole view.
-    let round_glass = |room: f32, leading: bool| {
-        let over_glass = if leading {
-            sh.sidebar_visible
-        } else {
-            show_inspector
-        };
-        (cfg!(target_os = "linux") && own_frame && !breeze && room > 0.0 && !over_glass)
-            .then(|| caption::round_backdrop(s, room, leading, t).raise())
-    };
     root = root
         .child(player::floating_bottom_mask(sh.bar_lead, t))
         .child(player::bar(s, sh.bar_lead, bar_w, t).raise())
-        .child_opt(show_inspector.then(|| player::inspector(s, panel_w, top_trail, t).raise()))
-        .child_opt(round_glass(insets.leading, true))
-        .child_opt(round_glass(insets.trailing, false));
+        .child_opt(show_inspector.then(|| player::inspector(s, panel_w, top_trail, t).raise()));
     with_caption(
         overlays(root, s, w, h, bar_has_quality, sh.sidebar_docked, t),
         caption(caption::Place::TopBar, !show_inspector),
@@ -304,7 +301,7 @@ fn frame_insets(s: &Lyra, cx: &Cx<Lyra>) -> rune::ChromeInsets {
     insets
 }
 
-/// Breeze window buttons over everything else, as Rune draws its own caption buttons.
+/// Lyra's window buttons over everything else, as Rune draws its own.
 fn with_caption(root: El, caption: Option<El>) -> El {
     match caption {
         Some(buttons) => root.child(buttons.raise()),
@@ -653,7 +650,7 @@ const LIBRARY_NAV: [(&str, &str, &rune::Icon, Page); 6] = [
     ),
 ];
 
-pub(super) const SIDEBAR_SLOT: f32 = 22.0;
+pub(super) const SIDEBAR_SLOT: f32 = 30.0;
 
 pub(super) fn apply_active_row(r: El, on: bool, t: Theme) -> El {
     if on {
@@ -875,17 +872,30 @@ fn sidebar(s: &Lyra, leading: f32, width: f32, overlay: bool, above_bar: bool, t
     });
     let search = sidebar_search(s, !overlay, t);
     let local_lead = if leading > 0.0 {
-        (leading - INSET + 8.0).max(0.0)
+        (leading - INSET + 2.0).max(0.0)
     } else {
         0.0
+    };
+    // Beside the window's buttons the header is on their centre line, and the toggle's circle is
+    // as far from the panel's corner as the first button is from the other one.
+    let beside_lights = 2.0 * (caption::BAR_CENTRE - INSET);
+    let (toggle, toggle_pad) = if leading > 0.0 {
+        (toggle.radius(14.0), 3.0)
+    } else {
+        (toggle, 8.0)
     };
     let header = if s.sidebar_logo == SidebarLogo::None {
         row()
             .key("sidebar-head")
             .w_full()
-            .h(SEARCH_HEIGHT + 2.0 * SEARCH_INSET)
+            .h(if leading > 0.0 {
+                beside_lights + SEARCH_INSET
+            } else {
+                SEARCH_HEIGHT + 2.0 * SEARCH_INSET
+            })
+            .pb(if leading > 0.0 { SEARCH_INSET } else { 0.0 })
             .pl(local_lead.max(SEARCH_INSET))
-            .pr(8.0)
+            .pr(toggle_pad)
             .center_y()
             .gap(6.0)
             .child(el().grow(1.0).shrink().min_w(0.0).child(search))
@@ -923,12 +933,13 @@ fn sidebar(s: &Lyra, leading: f32, width: f32, overlay: bool, above_bar: bool, t
             .child(
                 row()
                     .key("sidebar-head")
-                    .h(42.0)
+                    .h(if leading > 0.0 { beside_lights } else { 42.0 })
                     .w_full()
                     .pl(left)
-                    .pr(8.0)
+                    .pr(toggle_pad)
                     .center_y()
                     .window_drag()
+                    .child_opt((leading > 0.0).then(|| el().grow(1.0)))
                     .child(wordmark)
                     .child(el().grow(1.0))
                     .child(toggle),
@@ -1003,7 +1014,9 @@ fn sidebar(s: &Lyra, leading: f32, width: f32, overlay: bool, above_bar: bool, t
             .child(inner),
         PANEL_R,
         Tint::Panel,
-        t,
+        // Beside the page there is only its flat background to see through the panel, and blurring
+        // that costs more than the rest of the frame.
+        if overlay { t } else { t.solid_chrome() },
     )
 }
 
@@ -1603,17 +1616,31 @@ mod frame_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn rune_buttons_get_the_scroll_capsule_over_the_page() {
-        let room = 41.0;
-        let rt = framed(
-            lyra(false, Panel::None),
-            Some(room),
-            WindowActions::default(),
-        );
-        let glass = rect(&rt, "caption-backdrop").expect("capsule");
-        assert_eq!(glass[0] + glass[2], W - 7.0);
-        assert_eq!(glass[2], room - 7.0);
-        assert_eq!(glass[1] + glass[3] / 2.0, TOP / 2.0);
+    fn lights_show_over_the_sidebar_and_without_it_clear_of_everything() {
+        for open in [true, false] {
+            let mut s = lyra(false, Panel::None);
+            s.sidebar_open = open;
+            let rt = framed(s, Some(0.0), WindowActions::default());
+            let group = rt.find_by_role("group", "Window controls").expect("group");
+            let labels: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.path.contains("/lights/") && e.role == "button")
+                .filter_map(|e| e.label)
+                .collect();
+            assert_eq!(labels, ["Close", "Minimize", "Maximize"]);
+            let beside = if open {
+                "sidebar-wordmark"
+            } else {
+                "toggle-sidebar"
+            };
+            let beside = rect(&rt, beside).expect("the header beside the lights");
+            assert!(clear_of(group.rect, beside), "{:?} {beside:?}", group.rect);
+            let centre = |r: [f32; 4]| [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0];
+            let close = centre(rect(&rt, "light-close").expect("close"));
+            assert_eq!(close[0], close[1], "off the corner's diagonal");
+            assert!((centre(beside)[1] - close[1]).abs() < 0.6, "{beside:?}");
+        }
     }
 
     #[cfg(target_os = "linux")]

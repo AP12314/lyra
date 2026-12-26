@@ -15,11 +15,11 @@ use crate::theme::{self, Theme};
 use super::kit::{self, ic};
 use super::{apply_active_row, section_header};
 
-const ART: f32 = 22.0;
-const ART_R: f32 = 5.0;
-const ROW_H: f32 = 30.0;
+const ART: f32 = super::SIDEBAR_SLOT;
+const ART_R: f32 = 6.0;
+const ROW_H: f32 = 42.0;
 /// Row height plus the list's 1 pt gap. Drag steps are measured in this stride.
-const STRIDE: f32 = 31.0;
+const STRIDE: f32 = ROW_H + 1.0;
 pub(super) const REORDER_SLOP: f32 = 6.0;
 
 static FAVORITE_STAR: rune::Icon = rune::Icon {
@@ -153,6 +153,25 @@ fn smart_playlist_icon(sp: &SmartPlaylist) -> &'static rune::Icon {
     &icons::SLIDERS
 }
 
+fn row_label(title: &str, kind: &str, on: bool, t: Theme) -> El {
+    col()
+        .key("label")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .child(
+            text(title)
+                .font(if on {
+                    theme::SIDEBAR_ITEM_ON
+                } else {
+                    theme::SIDEBAR_ITEM
+                })
+                .color(t.text)
+                .truncate(),
+        )
+        .child(text(kind).font(theme::TINY).color(t.text2).truncate())
+}
+
 fn smart_playlist_row(s: &Lyra, sp: &SmartPlaylist, t: Theme) -> El {
     let on = matches!(&s.page, Page::SmartPlaylist(cur) if cur == &sp.id);
     let id = sp.id.clone();
@@ -201,19 +220,7 @@ fn smart_playlist_row(s: &Lyra, sp: &SmartPlaylist, t: Theme) -> El {
             s.go(Page::SmartPlaylist(id.clone()));
         })
         .child(el().a11y_hidden().child(badge))
-        .child(
-            text(&sp.name)
-                .key("label")
-                .font(if on {
-                    theme::SIDEBAR_ITEM_ON
-                } else {
-                    theme::SIDEBAR_ITEM
-                })
-                .color(t.text)
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        );
+        .child(row_label(&sp.name, "Smart Playlist", on, t));
     apply_active_row(r, on, t)
 }
 
@@ -451,19 +458,7 @@ fn playlist_row(s: &Lyra, p: &Playlist, index: usize, len: usize, t: Theme) -> E
             drag_row(s, &drag_id, index, len, d, tx);
         })
         .child(el().key("art").a11y_hidden().child(mark))
-        .child(
-            text(&p.title)
-                .key("label")
-                .font(if on {
-                    theme::SIDEBAR_ITEM_ON
-                } else {
-                    theme::SIDEBAR_ITEM
-                })
-                .color(t.text)
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
+        .child(row_label(&p.title, "Playlist", on, t))
         .child(more);
     row = apply_active_row(row, on, t);
     if armed {
