@@ -2313,7 +2313,7 @@ mod tests {
     }
 
     /// Everything the output gets when `a` is followed by `b` with AutoMix.
-    fn play_blend(rate: u32, a: &[i32], b: Decoder) -> (Vec<i32>, Arc<Controls>) {
+    fn play_blend(rate: u32, a: &[i32], b: Decoder) -> (Vec<i32>, Controls) {
         let analysis = || {
             let beats: Vec<f64> = (0..BLEND_SECS * 2).map(|k| k as f64 * 0.5).collect();
             Arc::new(lyra_core::SongAnalysis {
