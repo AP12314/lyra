@@ -32,6 +32,12 @@ impl Lyra {
     pub fn toggle_listening_history(&mut self) {
         self.listening_history = !self.listening_history;
         self.configure_history();
+        #[cfg(feature = "real")]
+        if let Some(history) = &self.history
+            && !self.listening_history
+        {
+            history.forget();
+        }
         self.save_soon();
     }
 
@@ -52,10 +58,8 @@ impl Lyra {
         if self.sync {
             return;
         }
-        if let Some((path, store, epoch)) = self.play_stats.take_background_save() {
-            let _ = rune::task::spawn("save play stats", move || {
-                crate::play_stats::write_background_snapshot(&path, &store, epoch);
-            });
+        if let Some(file) = self.play_stats.queue_save() {
+            super::write_queued("save play stats", file);
         }
     }
 
@@ -69,6 +73,7 @@ impl Lyra {
         self.flush_prefs();
         self.flush_recommender();
         self.flush_play_stats();
+        self.flush_hidden_duplicates();
         self.finish_history(EndReason::Exit);
         #[cfg(feature = "real")]
         if let Some(history) = self.history.take() {
