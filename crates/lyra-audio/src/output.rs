@@ -1101,6 +1101,33 @@ type ReturnedRt = (
     EqFilter,
 );
 
+/// Measures the part of the sound below about 150 Hz, where the kick and the bass line are.
+struct BassMeter {
+    keep: f32,
+    low: f32,
+}
+
+impl BassMeter {
+    fn new(rate: u32) -> Self {
+        Self {
+            keep: (-std::f32::consts::TAU * 150.0 / rate as f32).exp(),
+            low: 0.0,
+        }
+    }
+
+    /// The RMS level of the first channel's bass in `pcm`, interleaved 32-bit samples.
+    fn level(&mut self, pcm: &[u8], channels: usize) -> f32 {
+        let samples = pcm.as_chunks::<4>().0;
+        let mut sum = 0.0;
+        for bytes in samples.iter().step_by(channels) {
+            let x = i32::from_le_bytes(*bytes) as f32 / i32::MAX as f32;
+            self.low = x + (self.low - x) * self.keep;
+            sum += self.low * self.low;
+        }
+        (sum / (samples.len() / channels).max(1) as f32).sqrt()
+    }
+}
+
 /// Owned exclusively by the RT `process` callback listener.
 struct RtState {
     reader: Option<Consumer<i32>>,
@@ -1115,6 +1142,7 @@ struct RtState {
     sing_along_bypassed: Arc<AtomicBool>,
     eq_rx: Consumer<Option<Equalizer>>,
     eq: Option<EqFilter>,
+    bass: BassMeter,
     shared: Arc<RenderState>,
 }
 
@@ -1443,6 +1471,7 @@ fn render_stream(
         sing_along_bypassed: controls.sing_along_bypassed.clone(),
         eq_rx,
         eq: Some(eq),
+        bass: BassMeter::new(rate),
         shared: shared.clone(),
     };
     let _rt_listener = stream
@@ -1550,6 +1579,8 @@ fn render_stream(
             // PipeWire can defer a short final chunk by a whole graph cycle.
             // Complete the last quantum with silence, outside the source frames.
             dst[written_frames * stride..n * stride].fill(0);
+            let level = rt.bass.level(&dst[..written_frames * stride], rt.channels);
+            crate::BASS.store(level.to_bits(), Ordering::Relaxed);
             write_chunk(data, stride, chunk_size);
             s.frames.fetch_add(written_frames as u64, Ordering::Release);
             if s.sync.done.load(Ordering::Acquire)
@@ -2394,6 +2425,21 @@ mod tests {
             .store(32 * u64::from(RATE), Ordering::Release);
         assert_eq!(controls.active_track_id().as_deref(), Some("b"));
         assert_eq!(controls.played(), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn the_bass_meter_hears_a_kick_and_not_a_hi_hat() {
+        let level = |hz: f32| {
+            let pcm: Vec<u8> = (0..4_800)
+                .map(|i| (i as f32 / 48_000.0 * hz * std::f32::consts::TAU).sin() * 0.5)
+                .flat_map(|x| [x, 0.0])
+                .flat_map(|x| ((x * i32::MAX as f32) as i32).to_le_bytes())
+                .collect();
+            BassMeter::new(48_000).level(&pcm, 2)
+        };
+        assert!(level(60.0) > 0.25, "{}", level(60.0));
+        assert!(level(6_000.0) < 0.02, "{}", level(6_000.0));
+        assert_eq!(BassMeter::new(48_000).level(&[], 2), 0.0);
     }
 
     #[test]

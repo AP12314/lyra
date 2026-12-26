@@ -1462,6 +1462,11 @@ pub trait Playback: Send + Sync {
     /// 0–100.
     fn set_volume(&self, volume: u8) -> Result<()>;
     fn status(&self) -> Result<PlayerStatus>;
+    /// How strong the bass is right now, from 0 to 1. It never waits, so a view can ask for it in
+    /// every frame.
+    fn bass(&self) -> f32 {
+        0.0
+    }
     /// Tell the playback backend what comes next so it can pre-warm (decrypt ahead) for gapless starts.
     fn prefetch(&self, upcoming: &[Track], pref: PlaybackPref) -> Result<()>;
     fn lossless_status(&self) -> Result<LosslessStatus>;

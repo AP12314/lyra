@@ -2489,6 +2489,10 @@ impl Playback for NativePlayback {
         self.play_with_lookup(track, pref, start_ms, Resolver::lookup_pref)
     }
 
+    fn bass(&self) -> f32 {
+        lyra_audio::bass()
+    }
+
     fn pause(&self) -> Result<()> {
         lock(&self.state).set_paused(true);
         Ok(())

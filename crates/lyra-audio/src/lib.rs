@@ -31,6 +31,14 @@ pub use mixer::{BassSwapFilter, MixedOverlap, equal_power_gains, mix_overlap, so
 pub use sing_along::VocalReducer;
 pub use volume::volume_gain;
 
+/// f32 bits of the bass level of the samples handed to the sound card last.
+static BASS: AtomicU32 = AtomicU32::new(0);
+
+/// How strong the bass is right now, from 0 to 1.
+pub fn bass() -> f32 {
+    f32::from_bits(BASS.load(Ordering::Relaxed))
+}
+
 impl<D: lyra_stream::SampleDecryptor + Send> PacketSource for lyra_stream::stream::AudioStream<D> {
     fn next_packet(
         &mut self,
