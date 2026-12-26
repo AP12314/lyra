@@ -2,16 +2,17 @@
 //!
 //! Blocking [`ureq`] client for API 2.0 (no async runtime). The user supplies their own Last.fm
 //! API account via [`ScrobbleConfig`]. Auth is `auth.getToken`, a browser allow step, then
-//! `auth.getSession`. Plays are counted from status ticks and queued in
+//! `auth.getSession`. Plays that count are queued in
 //! `~/.local/state/lyra/scrobble-queue.json` until [`Scrobbler::flush`] submits them.
 //!
 //! The session key, API secret, and request signatures are never written to logs.
 //!
 //! # Wiring
 //!
-//! Call [`Scrobbler::tick`] on every playback status poll (it does not block). Call
-//! [`Scrobbler::now_playing`] when the track changes. Call [`Scrobbler::flush`] on a worker
-//! thread — it performs the HTTP submission and is the retry path for the offline queue.
+//! Give the events of a [`lyra_core::play::PlayTracker`] to the scrobbler, which is a
+//! [`lyra_core::play::PlaySink`]. Call [`Scrobbler::now_playing`] when the track changes. Call
+//! [`Scrobbler::flush`] on a worker thread — it performs the HTTP submission and is the retry path
+//! for the offline queue.
 #![forbid(unsafe_code)]
 
 mod client;
@@ -102,7 +103,6 @@ struct SessionState {
 }
 
 struct Runtime {
-    play: lyra_core::play::PlayTracker,
     queue: QueueFile,
     /// Set on error 9. Cleared by [`Scrobbler::finish_auth`]. Not persisted: a new process
     /// (possibly with a new key) may try once.
@@ -119,8 +119,7 @@ pub(crate) struct BuildOptions {
     pub clock: Arc<dyn Clock>,
 }
 
-/// When the app owns a shared tracker, consume its events instead of calling
-/// `tick` a second time. Standalone users can keep calling `Scrobbler::tick`.
+/// Queues the plays that count. It does not block or touch the network.
 impl lyra_core::play::PlaySink for Scrobbler {
     fn on_play_events(
         &mut self,
@@ -178,7 +177,6 @@ impl Scrobbler {
                 queue_file,
                 clock: opts.clock,
                 runtime: Mutex::new(Runtime {
-                    play: Default::default(),
                     queue,
                     session_invalid: false,
                     permanent_error: None,
@@ -259,7 +257,6 @@ impl Scrobbler {
         runtime.permanent_error = None;
         runtime.now_playing_key = None;
         runtime.now_playing_unix = 0;
-        runtime.play = Default::default();
         runtime.queue = QueueFile::default();
         self.inner.queue_file.forget()
     }
@@ -318,30 +315,6 @@ impl Scrobbler {
             })
         {
             log::warn!("now playing thread failed to start: {err}");
-        }
-    }
-
-    /// Feed every playback status poll. Does not block and does not touch the network.
-    ///
-    /// A play is queued when the track is longer than 30 seconds and the listened time has
-    /// reached half the duration or 4 minutes, whichever comes first. Listened time follows the
-    /// position while `Playing`: a pause adds nothing, a forward seek does not count the skipped
-    /// stretch, and seeking back over audio already heard does not count it again. Repeat-one
-    /// (the position returns to the start after the track reached its end) starts a new play
-    /// that can count again. The scrobble timestamp is when playback of that play started.
-    pub fn tick(&self, track: Option<&Track>, status: &PlayerStatus) {
-        let Some(track) =
-            track.filter(|t| !t.artist.trim().is_empty() && !t.title.trim().is_empty())
-        else {
-            lock(&self.inner.runtime).play = Default::default();
-            return;
-        };
-        let now = self.inner.clock.instant();
-        let unix = self.inner.clock.unix_secs();
-        let mut runtime = lock(&self.inner.runtime);
-        let fresh = play::observe(&mut runtime.play, Some(track), status, now, unix);
-        if let Some(item) = fresh {
-            self.enqueue(&mut runtime, item);
         }
     }
 

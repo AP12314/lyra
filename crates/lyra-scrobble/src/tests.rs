@@ -9,9 +9,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use lyra_core::play::{PlaySink, PlayTracker};
 use lyra_core::{PlayerState, PlayerStatus, Track};
 
-use crate::clock::ManualClock;
+use crate::clock::{Clock, ManualClock};
 use crate::queue::{self, QueuedScrobble};
 use crate::{BuildOptions, ScrobbleConfig, ScrobbleError, Scrobbler, lock};
 
@@ -75,8 +76,44 @@ fn session_of(scrobbler: &Scrobbler) -> Option<String> {
     lock(&scrobbler.inner.session).key.clone()
 }
 
+/// Feeds one status poll the way the app does: the tracker it shares with the other services
+/// turns polls into events.
+fn poll(
+    scrobbler: &Scrobbler,
+    tracker: &mut PlayTracker,
+    clock: &ManualClock,
+    track: Option<&Track>,
+    status: &PlayerStatus,
+) {
+    let Some(track) = track else {
+        *tracker = PlayTracker::default();
+        return;
+    };
+    let at_ms = clock.unix_secs() * 1000;
+    let events = tracker.observe(track, status, clock.instant(), at_ms);
+    scrobbler
+        .clone()
+        .on_play_events(track, status, at_ms, &events);
+}
+
+/// Plays the first half of a three-minute `track`, which counts as a play.
+fn play_half(scrobbler: &Scrobbler, clock: &ManualClock, track: &Track) {
+    let mut tracker = PlayTracker::default();
+    let playing = |ms| at(PlayerState::Playing, ms, 180_000);
+    poll(scrobbler, &mut tracker, clock, Some(track), &playing(0));
+    clock.advance(Duration::from_secs(90));
+    poll(
+        scrobbler,
+        &mut tracker,
+        clock,
+        Some(track),
+        &playing(90_000),
+    );
+}
+
 struct Harness {
     scrobbler: Scrobbler,
+    tracker: Mutex<PlayTracker>,
     clock: Arc<ManualClock>,
     path: PathBuf,
 }
@@ -93,13 +130,15 @@ impl Harness {
         );
         Self {
             scrobbler,
+            tracker: Mutex::default(),
             clock,
             path,
         }
     }
 
     fn tick(&self, track: Option<&Track>, status: &PlayerStatus) {
-        self.scrobbler.tick(track, status);
+        let mut tracker = lock(&self.tracker);
+        poll(&self.scrobbler, &mut tracker, &self.clock, track, status);
     }
 }
 
@@ -340,9 +379,7 @@ fn queue_persists_across_instances_and_dedupes() {
     let clock = ManualClock::new(UNIX_BASE);
     let first = scrobbler(None, "http://127.0.0.1:9/2.0/", &path, Arc::clone(&clock));
     let track = track("persist", 180_000);
-    first.tick(Some(&track), &at(PlayerState::Playing, 0, 180_000));
-    clock.advance(Duration::from_secs(90));
-    first.tick(Some(&track), &at(PlayerState::Playing, 90_000, 180_000));
+    play_half(&first, &clock, &track);
     assert_eq!(queue_of(&first).len(), 1);
     drop(first);
 
@@ -366,9 +403,7 @@ fn queue_persists_across_instances_and_dedupes() {
     );
 
     // Same artist, title, and start timestamp as the persisted item: must not enqueue again.
-    second.tick(Some(&track), &at(PlayerState::Playing, 0, 180_000));
-    restarted_clock.advance(Duration::from_secs(90));
-    second.tick(Some(&track), &at(PlayerState::Playing, 90_000, 180_000));
+    play_half(&second, &restarted_clock, &track);
     assert_eq!(
         queue_of(&second).len(),
         1,
@@ -699,9 +734,7 @@ fn flush_submits_a_signed_batch_and_clears_the_queue() {
     let clock = ManualClock::new(UNIX_BASE);
     let scrobbler = scrobbler(Some(SESSION), &server.base, &path, Arc::clone(&clock));
     let track = track("flush", 180_000);
-    scrobbler.tick(Some(&track), &at(PlayerState::Playing, 0, 180_000));
-    clock.advance(Duration::from_secs(90));
-    scrobbler.tick(Some(&track), &at(PlayerState::Playing, 90_000, 180_000));
+    play_half(&scrobbler, &clock, &track);
     assert_eq!(queue_of(&scrobbler).len(), 1);
 
     scrobbler.flush();
@@ -986,7 +1019,7 @@ fn finish_auth_skips_queue_write_when_backoff_is_clean() {
 
 #[test]
 fn shared_tracker_delivers_only_scrobbles_to_lastfm() {
-    use lyra_core::play::{PlayEvent, PlaySink, PlayTracker};
+    use lyra_core::play::PlayEvent;
     let mut h = Harness::new(None);
     let mut tracker = PlayTracker::default();
     let song = track("shared", 180_000);

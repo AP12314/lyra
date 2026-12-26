@@ -1,30 +1,10 @@
 //! Last.fm metadata. Playback boundaries and coverage live in lyra-core.
 use crate::queue::QueuedScrobble;
 pub(crate) use lyra_core::play::{track_key, track_matches_key};
-use lyra_core::{
-    PlayerStatus, Track,
-    play::{PlayEvent, PlayTracker},
-};
-use std::time::Instant;
+use lyra_core::{Track, play::PlayEvent};
 
 #[cfg(test)]
 pub(crate) use lyra_core::play::{played_enough, scrobble_threshold_ms as threshold_ms};
-
-pub(crate) fn observe(
-    current: &mut PlayTracker,
-    track: Option<&Track>,
-    status: &PlayerStatus,
-    now: Instant,
-    unix_secs: u64,
-) -> Option<QueuedScrobble> {
-    let Some(track) = track.filter(|t| !t.artist.trim().is_empty() && !t.title.trim().is_empty())
-    else {
-        *current = PlayTracker::default();
-        return None;
-    };
-    let events = current.observe(track, status, now, unix_secs.saturating_mul(1000));
-    from_events(track, &events)
-}
 
 pub(crate) fn from_events(track: &Track, events: &[PlayEvent]) -> Option<QueuedScrobble> {
     if track.artist.trim().is_empty() || track.title.trim().is_empty() {
