@@ -39,6 +39,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A station asks Apple again when its next songs couldn't be loaded. It used to stop for good after a short connection problem.
 - Ctrl+L scrolls to the playing song in sorted and filtered lists, and works from the MiniPlayer.
 - Ctrl+F, Ctrl+L, Ctrl+N and Ctrl+Alt+M no longer open something behind a dialog or the first setup.
+- With AutoPlay, the music goes on when Apple first has no songs to suggest at the end of the queue. It used to stop for good.
+- A song you removed from your favorites on another device loses its star when you refresh.
+- After starting in Offline Mode, Lyra checks for updates again once you go online.
+- A sound quality you choose while a song is paused applies when you press Play.
 - You stay signed in when the web token that Lyra gets from Apple runs out, which happens every 70 days. Lyra gets the next one by itself. It used to end your library session and stop Apple Music songs until you signed in again.
 - When Apple does end your library session, Lyra always says so, and Apple Music songs keep playing.
 - Signing in again always renews the library session too. It used to keep the old one, also for another Apple Account.
