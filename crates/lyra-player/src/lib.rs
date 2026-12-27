@@ -18,8 +18,8 @@ use analysis::{Analyses, Lookup};
 pub use downloads::{OFFLINE_LEASE_TTL_SECS, OfflineStatus, download_store, media_cache};
 use loudness_cache::{CacheSaver, LoudnessCache};
 use lyra_audio::{
-    ChannelLayout, Decoder, Equalizer, Handoff, Output, Player, PlayerState as AudioState,
-    QueueHandle,
+    ChannelLayout, Decoder, Equalizer, Handoff, Loudness, Output, Player,
+    PlayerState as AudioState, QueueHandle,
 };
 use lyra_core::{
     AudioOutputDevice, Blend, Credentials, DrmAccount, DrmAuthStep, EqualizerSettings, Error,
@@ -223,27 +223,6 @@ pub(crate) struct LiveUpdate {
     pub download: Option<Canceller>,
 }
 
-/// Known loudness source for a track before online measurement finishes:
-/// (1) cached EBU R128 measurement or (2) Apple `iTunNORM` Sound Check atom.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct KnownLoudness {
-    pub integrated_lufs: f32,
-    pub peak: Option<f32>,
-}
-
-impl KnownLoudness {
-    pub(crate) fn from_sound_check(sc: SoundCheck) -> Self {
-        Self {
-            integrated_lufs: lyra_core::DEFAULT_TARGET_LUFS - sc.gain_db,
-            peak: sc.peak,
-        }
-    }
-
-    pub(crate) fn gain_db(self, target_lufs: f32) -> f32 {
-        lyra_audio::compute_gain_db(self.integrated_lufs, self.peak, target_lufs)
-    }
-}
-
 /// Resolves per-track loudness in priority order:
 /// 1. Cached measured EBU R128 LUFS from [`LoudnessCache`]
 /// 2. Apple `iTunNORM` Sound Check metadata from fMP4 `moov`
@@ -251,15 +230,19 @@ impl KnownLoudness {
 pub(crate) fn resolve_known_loudness(
     cache: &Mutex<LoudnessCache>,
     track_id: &str,
+    atmos: bool,
     sound_check: Option<SoundCheck>,
-) -> Option<KnownLoudness> {
-    if let Some((integrated_lufs, peak)) = lock(cache).get(track_id) {
-        return Some(KnownLoudness {
+) -> Option<Loudness> {
+    if let Some((integrated_lufs, peak)) = lock(cache).get(&loudness_cache::key(track_id, atmos)) {
+        return Some(Loudness {
             integrated_lufs,
             peak: Some(peak),
         });
     }
-    sound_check.map(KnownLoudness::from_sound_check)
+    sound_check.map(|sc| Loudness {
+        integrated_lufs: lyra_core::DEFAULT_TARGET_LUFS - sc.gain_db,
+        peak: sc.peak,
+    })
 }
 
 /// Maximum playback start offset (`2 s`) eligible to save a live loudness measurement to cache.
@@ -309,6 +292,7 @@ pub(crate) fn eligible_loudness_coverage(
 pub(crate) fn record_measurement_if_eligible(
     cache: &Mutex<LoudnessCache>,
     track_id: &str,
+    atmos: bool,
     integrated_lufs: f32,
     peak: f32,
     start: Duration,
@@ -322,7 +306,8 @@ pub(crate) fn record_measurement_if_eligible(
     else {
         return false;
     };
-    lock(cache).record_with_coverage(track_id.to_owned(), integrated_lufs, peak, coverage)
+    let key = loudness_cache::key(track_id, atmos);
+    lock(cache).record_with_coverage(key, integrated_lufs, peak, coverage)
 }
 
 pub(crate) fn record_completed_if_eligible(
@@ -333,6 +318,7 @@ pub(crate) fn record_completed_if_eligible(
     record_measurement_if_eligible(
         cache,
         &m.track_id,
+        m.atmos,
         m.integrated_lufs,
         m.peak,
         m.start_offset,
@@ -349,7 +335,6 @@ pub(crate) struct PromotedCurrent {
     pub meta: TrackMeta,
     pub duration: Duration,
     pub downloaded: bool,
-    pub known_loudness: Option<KnownLoudness>,
     pub has_sound_check: bool,
 }
 
@@ -370,7 +355,6 @@ pub(crate) struct TransitionBridgeState {
     pub live_transitions: u64,
     pub queued_id: Option<String>,
     pub queued_generation: Option<u64>,
-    pub queued_known_loudness: Option<KnownLoudness>,
     pub next_cancel: Option<Arc<Cancels>>,
     pub active_cancels: Vec<Arc<Cancels>>,
     pub pending_live: VecDeque<LiveUpdate>,
@@ -439,7 +423,6 @@ impl TransitionBridge {
         }
         st.queued_id = None;
         st.queued_generation = None;
-        st.queued_known_loudness = None;
         true
     }
 
@@ -475,8 +458,6 @@ struct Current {
     /// The rendition playing, which the supervisor or seamless transitions may change.
     live: Arc<Mutex<Live>>,
     downloaded: bool,
-    /// Known loudness (cached EBU R128 or `iTunNORM`) for live `target_lufs` recalculation.
-    known_loudness: Option<KnownLoudness>,
     /// True when the active track carried Apple `iTunNORM` Sound Check metadata.
     has_sound_check: bool,
     /// True once the finished track's online EBU R128 measurement was saved to the cache.
@@ -511,11 +492,7 @@ impl Current {
     fn record_measurements(&mut self, cache: &Mutex<LoudnessCache>, finished: bool) -> bool {
         let completed = self.player.take_completed_measurements();
         let active_reading = (!self.measurement_persisted)
-            .then(|| {
-                let (lufs, peak) = self.player.measured_lufs()?;
-                let secs = self.player.measured_secs();
-                Some((lufs, peak, secs))
-            })
+            .then(|| self.player.measurement())
             .flatten();
         if completed.is_empty() && active_reading.is_none() {
             return false;
@@ -527,14 +504,15 @@ impl Current {
                 changed = true;
             }
         }
-        if let Some((lufs, peak, secs)) = active_reading {
+        if let Some(m) = active_reading {
             if record_measurement_if_eligible(
                 cache,
                 &self.id,
-                lufs,
-                peak,
+                m.atmos,
+                m.integrated_lufs,
+                m.peak,
                 self.offset,
-                secs,
+                m.measured_secs,
                 self.duration,
                 finished,
                 self.has_sound_check,
@@ -579,13 +557,11 @@ impl Current {
                 self.offset = Duration::ZERO;
                 self.duration = next.duration;
                 self.downloaded = next.downloaded;
-                self.known_loudness = next.known_loudness;
                 self.has_sound_check = next.has_sound_check;
                 self.measurement_persisted = false;
             } else if let Some(active_id) = self.player.active_track_id() {
                 self.id = active_id;
                 self.offset = Duration::ZERO;
-                self.known_loudness = None;
                 self.has_sound_check = false;
                 self.measurement_persisted = false;
                 if let Some(dur) = self.player.active_duration() {
@@ -776,6 +752,9 @@ struct Prefetched {
     generation: u64,
     /// The settings the newest prefetch was made with.
     request: PlaybackPref,
+    /// What `request` came down to for the output. The song playing may still have been opened
+    /// with other settings.
+    desired: PlaybackPref,
     tracks: HashMap<(String, PlaybackPref), StreamTrack>,
     /// The track the newest prefetch said plays next.
     next: Option<String>,
@@ -1033,14 +1012,14 @@ impl NativePlayback {
         }
     }
 
-    fn output_with_loudness(&self, known: Option<KnownLoudness>, start_offset: Duration) -> Output {
+    fn output_with_loudness(&self, loudness: Option<Loudness>, start_offset: Duration) -> Output {
         let s = lock(&self.settings);
         Output {
             target: s.device.clone(),
             volume: s.volume,
             equalizer: s.equalizer,
             loudness_norm: s.loudness_norm,
-            loudness_gain_db: known.map(|k| k.gain_db(s.loudness_norm.target_lufs)),
+            loudness,
             sing_along: s.sing_along,
             start_offset,
             ..Output::default()
@@ -1161,7 +1140,12 @@ impl NativePlayback {
                 return Err(e);
             }
         };
-        let known_loudness = resolve_known_loudness(&self.loudness_cache, id, sound_check);
+        let known_loudness = resolve_known_loudness(
+            &self.loudness_cache,
+            id,
+            decoder.format().is_atmos(),
+            sound_check,
+        );
         // Start only once every retired player is gone. New players retire only under the
         // state lock, so none can start retiring while this one starts.
         let (mut state, output) = loop {
@@ -1261,7 +1245,6 @@ impl NativePlayback {
             meta,
             live,
             downloaded,
-            known_loudness,
             has_sound_check,
             measurement_persisted: false,
             active_transitions: 0,
@@ -2470,6 +2453,7 @@ impl NativePlayback {
             if cache.generation != claim {
                 return Ok(());
             }
+            cache.desired = pref;
             cache.next = ids.first().cloned();
             cache.next_meta = next_meta;
             cache
@@ -2495,7 +2479,11 @@ impl NativePlayback {
                 let stale = {
                     let st = lock(&c.bridge.state);
                     st.queued_id.as_ref().is_some_and(|qid| {
-                        next_id.as_ref() != Some(qid) || lock(&c.live).renditions.desired != pref
+                        next_id.as_ref() != Some(qid)
+                            || st
+                                .pending_live
+                                .back()
+                                .is_some_and(|queued| queued.renditions.desired != pref)
                     })
                 };
                 if stale {
@@ -2787,16 +2775,8 @@ impl Playback for NativePlayback {
         let state = lock(&self.state);
         lock(&self.settings).loudness_norm = settings;
         if let PlaybackState::Active(c) = &*state {
-            let gain_db = c
-                .known_loudness
-                .map(|known| known.gain_db(settings.target_lufs));
-            c.player.set_loudness_gain_db(gain_db);
             c.player
                 .set_loudness_norm(settings.enabled, settings.target_lufs);
-            let queued_gain = lock(&c.bridge.state)
-                .queued_known_loudness
-                .map(|known| known.gain_db(settings.target_lufs));
-            c.bridge.queue.update_queued_loudness_gain(queued_gain);
         }
         Ok(())
     }
@@ -3723,15 +3703,16 @@ mod tests {
     #[test]
     fn prebuffer_waits_for_resolution_and_rearms_on_queue_change() {
         let mut cache = Prefetched {
+            desired: HIGH_PREF,
             next: Some("a".into()),
             ..Default::default()
         };
-        let next = |c: &Prefetched, g| prebuffer::next_to_buffer(c, HIGH_PREF, g);
+        let next = prebuffer::next_to_buffer;
         assert!(next(&cache, None).is_none());
         cache
             .tracks
             .insert(("a".into(), HIGH_PREF), resolved_track());
-        let (generation, id, _) = next(&cache, None).unwrap();
+        let (generation, id, ..) = next(&cache, None).unwrap();
         assert_eq!(id, "a");
         assert!(next(&cache, Some(generation)).is_none());
         cache.generation += 1;
@@ -3758,6 +3739,7 @@ mod tests {
         let mut decoder = Decoder::open(fixture_m4a()).unwrap();
         let resolver = playback().resolver();
         *lock(&resolver.resolved) = Prefetched {
+            desired: HIGH_PREF,
             next: Some(next.song.id.clone()),
             tracks: [((next.song.id.clone(), HIGH_PREF), next)].into(),
             ..Default::default()
@@ -3793,6 +3775,39 @@ mod tests {
         assert_eq!(&bytes[4..], b"ftyp");
         task.prepare_next(&mut attempted);
         assert!(lock(&task.resolver.resolved).head.is_none());
+    }
+
+    #[test]
+    fn a_quality_change_while_paused_still_prepares_the_next_song() {
+        let pb = playback();
+        let mut decoder = Decoder::open(fixture_m4a()).unwrap();
+        // The song playing was opened in AAC and stays so while it is paused.
+        let task = Prebuffer {
+            resolver: pb.resolver(),
+            fairplay: None,
+            live: Arc::new(Mutex::new(Live {
+                want: Want::Aac,
+                quality: StreamQuality::default(),
+                renditions: Renditions::new(HIGH_PREF, Want::Aac, resolved_track()),
+                download: None,
+            })),
+            decoded: decoder.handoff(),
+            cancels: Arc::default(),
+            remaining: Duration::from_millis(1),
+            offset: Duration::ZERO,
+            duration: Duration::from_millis(1),
+            current_meta: TrackMeta::default(),
+            settings: Arc::default(),
+            loudness_cache: Arc::default(),
+            loudness_saver: Arc::default(),
+            bridge: None,
+        };
+        decoder.next_block().unwrap().unwrap();
+        pb.prefetch_with(&queue(&["1"]), HIRES_PREF, |_, _| Ok(file_track()))
+            .unwrap();
+        wait_until("the next song", || !cached(&pb).is_empty());
+        task.prepare_next(&mut None);
+        assert!(prebuffer::take_head(&pb.resolved, "1", HIRES_PREF).is_some());
     }
 
     #[test]
@@ -4331,8 +4346,11 @@ mod tests {
             gain_db: -4.0, // implies -12.0 LUFS relative to -16 LUFS
             peak: Some(0.95),
         };
-        assert_eq!(resolve_known_loudness(&pb.loudness_cache, "t1", None), None);
-        let from_sc = resolve_known_loudness(&pb.loudness_cache, "t1", Some(sc))
+        assert_eq!(
+            resolve_known_loudness(&pb.loudness_cache, "t1", false, None),
+            None
+        );
+        let from_sc = resolve_known_loudness(&pb.loudness_cache, "t1", false, Some(sc))
             .expect("uses iTunNORM when uncached");
         assert!((from_sc.integrated_lufs - (-12.0)).abs() < 1e-4);
         // At target -14 LUFS, a -12 LUFS track wants -2 dB.
@@ -4340,10 +4358,36 @@ mod tests {
 
         // Recording a cached measurement overrides iTunNORM on subsequent plays.
         lock(&pb.loudness_cache).record("t1", -10.0, 0.99);
-        let from_cache = resolve_known_loudness(&pb.loudness_cache, "t1", Some(sc))
+        let from_cache = resolve_known_loudness(&pb.loudness_cache, "t1", false, Some(sc))
             .expect("uses cached LUFS over iTunNORM");
         assert!((from_cache.integrated_lufs - (-10.0)).abs() < 1e-4);
         assert!((from_cache.gain_db(-16.0) - (-6.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn sound_check_keeps_the_levels_of_the_atmos_and_the_stereo_mix_apart() {
+        let cache = Mutex::new(LoudnessCache::in_memory());
+        let atmos = lyra_audio::CompletedMeasurement {
+            track_id: "1".into(),
+            integrated_lufs: -18.0,
+            peak: 0.5,
+            measured_secs: 200.0,
+            atmos: true,
+            start_offset: Duration::ZERO,
+            duration: Some(Duration::from_secs(200)),
+        };
+        assert!(record_completed_if_eligible(&cache, &atmos, true));
+        // Apple says the stereo master is 8 dB too loud.
+        let apple = Some(SoundCheck {
+            gain_db: -8.0,
+            peak: Some(0.99),
+        });
+        let gain = |atmos| {
+            let known = resolve_known_loudness(&cache, "1", atmos, apple).unwrap();
+            known.gain_db(-16.0)
+        };
+        assert!((gain(false) + 8.0).abs() < 0.01, "{}", gain(false));
+        assert!((gain(true) - 2.0).abs() < 0.01, "{}", gain(true));
     }
 
     #[test]
@@ -4355,6 +4399,7 @@ mod tests {
         assert!(!record_measurement_if_eligible(
             &cache,
             "seeked-outro",
+            false,
             -31.0,
             0.12,
             Duration::from_secs(160),
@@ -4369,6 +4414,7 @@ mod tests {
         assert!(!record_measurement_if_eligible(
             &cache,
             "short-skip",
+            false,
             -22.0,
             0.4,
             Duration::ZERO,
@@ -4383,6 +4429,7 @@ mod tests {
         assert!(!record_measurement_if_eligible(
             &cache,
             "has-sc",
+            false,
             -18.0,
             0.7,
             Duration::ZERO,
@@ -4397,6 +4444,7 @@ mod tests {
         assert!(record_measurement_if_eligible(
             &cache,
             "full-play",
+            false,
             -14.2,
             0.95,
             Duration::from_millis(1_500),
@@ -4413,6 +4461,7 @@ mod tests {
             integrated_lufs: -29.0,
             peak: 0.15,
             measured_secs: 15.0,
+            atmos: false,
             start_offset: Duration::from_secs(165),
             duration: Some(dur),
         };
@@ -4429,6 +4478,7 @@ mod tests {
             integrated_lufs: -13.5,
             peak: 0.97,
             measured_secs: 179.0,
+            atmos: false,
             start_offset: Duration::ZERO,
             duration: Some(dur),
         };
