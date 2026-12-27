@@ -1964,29 +1964,15 @@ pub(super) fn fullscreen_backdrop(s: &Lyra, w: f32, h: f32) -> El {
         h.to_bits(),
         s.now.is_some(),
     );
-    // The light stands still behind the cover, so that each step repaints the other side only.
-    let hidden = if w >= FS_WIDE && s.now.is_some() {
-        (w * 0.5 * FS_COVER_SOLID).floor()
-    } else {
-        0.0
-    };
-    let part = |x: f32, right: f32, picture| {
-        el().absolute(x, 0.0)
-            .size(right - x, h)
-            .clip_rounded(0.0)
-            .child(el().absolute(-x, 0.0).size(w, h).pixels(picture))
-    };
-    memo("fs-backdrop", ver, || {
+    let light = memo("fs-backdrop", ver, || {
         let mut washes = layers.into_iter().flatten().map(|(key, _, art, base)| {
             let layer = pin_fill(el().key(format!("fs-wash-{key}")))
-                .transition(Transition::opacity())
+                .transition(kit::fade_off())
                 .transition_motion(theme::WASH, theme::WASH);
             match art.and_then(|a| a.wash.as_ref()) {
                 Some(light) => {
                     s.flow.show(light);
-                    layer
-                        .child(part(hidden, w, &light.picture).key("fs-light"))
-                        .child_opt((hidden > 0.0).then(|| part(0.0, hidden, &light.still)))
+                    layer.child(pin_fill(el().key("fs-light")).pixels(&light.picture))
                 }
                 None => layer.fill(base.mix(Color::BLACK, 0.45)),
             }
@@ -1996,7 +1982,19 @@ pub(super) fn fullscreen_backdrop(s: &Lyra, w: f32, h: f32) -> El {
             .a11y_hidden()
             .child_opt(washes.next())
             .child_opt(washes.next().map(|wash| automix::arrive(s, wash)))
-    })
+    });
+    // It comes in over the edge of the cover. Fading out the cover instead would take the graphics
+    // card another layer in every frame, once the cover moves.
+    let (from, fade) = if w >= FS_WIDE && s.now.is_some() {
+        let from = (w * 0.5 * FS_COVER_SOLID).floor();
+        (from, w * 0.5 - from)
+    } else {
+        (0.0, 0.0)
+    };
+    el().absolute(from, 0.0)
+        .size(w - from, h)
+        .clip_fade_x_edges(fade, 0.0)
+        .child(el().absolute(-from, 0.0).size(w, h).child(light))
 }
 
 fn fs_live(s: &Lyra, station: &lyra_core::Station, w: f32, h: f32, t: Theme) -> El {
@@ -2035,24 +2033,27 @@ fn fs_art(s: &Lyra, side: f32, reduced: bool, t: Theme) -> El {
 
 /// From this width on, the cover and the lyrics have half of the window each.
 const FS_WIDE: f32 = 900.0;
-/// How much of the cover's width is opaque.
+/// How much of the cover's width is free of the light that comes in over the rest.
 const FS_COVER_SOLID: f32 = 0.82;
 
-/// The cover over its half of the window, melting into its own colours on the right.
+/// The cover in its half of the window.
 fn fs_cover(s: &Lyra, w: f32, h: f32, t: Theme) -> El {
-    // A mask would repaint the whole window for each picture of a moving cover.
     el().key("fs-art")
         .absolute(0.0, 0.0)
         .size(w, h)
-        .clip_fade_x_edges(0.0, w * (1.0 - FS_COVER_SOLID))
         .child(automix::cover(s, w, h, 0.0, false, t))
-        .child(pin_fill(el().key("fs-art-shade")).linear_gradient(
-            PI,
-            [
-                (0.0, Color::BLACK.alpha(0.28)),
-                (0.2, Color::BLACK.alpha(0.0)),
-            ],
-        ))
+        .child(
+            el().key("fs-art-shade")
+                .absolute(0.0, 0.0)
+                .size(w, h * 0.2)
+                .linear_gradient(
+                    PI,
+                    [
+                        (0.0, Color::BLACK.alpha(0.28)),
+                        (1.0, Color::BLACK.alpha(0.0)),
+                    ],
+                ),
+        )
 }
 
 fn fs_meta(s: &Lyra, tr: &Track, compact: bool, t: Theme) -> El {
@@ -2195,12 +2196,15 @@ pub fn fullscreen(
     reduced: bool,
     t: Theme,
 ) -> El {
+    let wide = w >= FS_WIDE;
+    // On a wide window the cover has one half, with the controls in its middle, and the lyrics the
+    // other.
+    let half = w * 0.5;
     let root = pin_fill(el().key("fullscreen"))
         .transition(Transition::opacity())
         .transition_motion(theme::GLIDE, rune::Spring::new(0.24, 0.0))
+        .child_opt((wide && s.now.is_some()).then(|| fs_cover(s, half, h, t)))
         .child(fullscreen_backdrop(s, w, h));
-
-    let wide = w >= FS_WIDE;
     let top = fs_top_bar(s, chrome_lead, chrome_trail, wide, t);
     let Some(tr) = s.now.as_ref() else {
         let station = s
@@ -2253,8 +2257,6 @@ pub fn fullscreen(
         return root.child(stack).child(top);
     }
 
-    // The cover has one half of the window, with the controls in its middle, and the lyrics the other.
-    let half = w * 0.5;
     let panel_x = w * 0.53;
     let right = (s.fs_panel != Panel::None).then(|| {
         // Lyrics run the full height and fade out under the buttons.
@@ -2271,8 +2273,7 @@ pub fn fullscreen(
             t,
         ))
     });
-    root.child(fs_cover(s, half, h, t))
-        .child_opt(right)
+    root.child_opt(right)
         .child(fs_card(s, tr, half, t))
         .child(top)
 }

@@ -1042,7 +1042,9 @@ impl Lyra {
             }
             self.progress.tick(t);
             if playing && !self.reduce_motion && self.light_on_screen() {
-                let left = self.flow.step(t, self.be.playback.bass());
+                let film = self.now.as_ref().filter(|_| !self.mini.active);
+                let film = film.and_then(|song| self.films.of(song)?.presented_time());
+                let left = self.flow.step(t, self.be.playback.bass(), film);
                 tx.wake_after(Duration::from_secs_f64(left));
             }
             if !self.lyrics_on_screen() {

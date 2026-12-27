@@ -64,8 +64,6 @@ const PATHS: [Path; 3] = [
 pub struct Light {
     colours: Arc<[u8]>,
     pub picture: Pixels,
-    /// The picture as it was when the light last came on.
-    pub still: Pixels,
 }
 
 impl Light {
@@ -73,7 +71,6 @@ impl Light {
         Self {
             colours: colours.into(),
             picture: Pixels::new(),
-            still: Pixels::new(),
         }
     }
 
@@ -100,6 +97,8 @@ pub struct Flow {
     /// The lights in the window: the playing song's, and the one before it while that fades.
     shown: RefCell<[Option<Light>; 2]>,
     at: f64,
+    /// The picture of the moving cover that was in the window at the last look.
+    film: Option<f64>,
     phase: f64,
     /// The usual bass level of the song, and how far a beat is over it right now, from 0 to 1.
     usual: f32,
@@ -107,12 +106,20 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// Moves the light on to `now`, in seconds, while the bass of the song is at `level`. Returns
-    /// the seconds left until it moves again.
-    pub fn step(&mut self, now: f64, level: f32) -> f64 {
+    /// Moves the light on to `now`, in seconds, while the bass of the song is at `level` and a
+    /// moving cover shows its picture `film`. Returns the seconds left until it moves again.
+    pub fn step(&mut self, now: f64, level: f32, film: Option<f64>) -> f64 {
         let dt = now - self.at;
-        // A frame may come a little early.
-        if (0.0..STEP - 0.004).contains(&dt) {
+        // Light and cover in one frame change most of the window, and then this frame and the next
+        // are drawn whole. So the light moves in the frame after each new picture of the cover.
+        let after = film != self.film;
+        self.film = film;
+        if film.is_some() && (0.0..2.0 * STEP).contains(&dt) {
+            if !after || dt < 0.6 * STEP {
+                return (STEP - dt).max(0.004);
+            }
+        } else if (0.0..STEP - 0.004).contains(&dt) {
+            // A frame may come a little early.
             return STEP - dt;
         }
         let dt = dt.clamp(0.0, 3.0 * STEP);
@@ -134,7 +141,7 @@ impl Flow {
 
     /// Keeps `light` moving from now on, until two others came after it.
     pub fn show(&self, light: &Light) {
-        light.still.set(SIDE, SIDE, self.mix(light));
+        self.mix(light);
         let mut shown = self.shown.borrow_mut();
         let known = |l: &Light| Arc::ptr_eq(&l.colours, &light.colours);
         if !shown.iter().flatten().any(known) {
@@ -143,7 +150,7 @@ impl Flow {
         }
     }
 
-    fn mix(&self, light: &Light) -> Vec<u8> {
+    fn mix(&self, light: &Light) {
         let copies = PATHS.map(|p| {
             let there = |speed: f64| (self.phase * speed + p.from).sin() as f32;
             let (sin, cos) = (self.phase * p.spin).sin_cos();
@@ -179,8 +186,7 @@ impl Flow {
             px.extend(colour.map(|c| (c * shade).round() as u8));
             px.push(255);
         }
-        light.picture.set(SIDE, SIDE, px.clone());
-        px
+        light.picture.set(SIDE, SIDE, px);
     }
 }
 
@@ -194,7 +200,7 @@ mod tests {
             let mut flow = Flow::default();
             let mut most = 0.0_f32;
             for frame in 1..=1_200 {
-                flow.step(f64::from(frame) / 120.0, bass(frame));
+                flow.step(f64::from(frame) / 120.0, bass(frame), None);
                 most = most.max(flow.beat);
             }
             (flow.phase, most)
@@ -205,8 +211,29 @@ mod tests {
         let (danced, most) = run(|frame| if frame % 60 < 8 { 0.4 } else { 0.05 });
         assert!(most > 0.5 && danced > still + 2.0, "{most} {danced}");
         let mut flow = Flow::default();
-        flow.step(500.0, 0.0);
+        flow.step(500.0, 0.0, None);
         assert!(flow.phase <= 0.1);
+    }
+
+    #[test]
+    fn the_light_keeps_out_of_the_frames_of_a_moving_cover() {
+        // Frames of the screen for each picture of the cover: 60, 30 and 24 pictures a second.
+        for every in [2, 4, 5] {
+            let mut flow = Flow::default();
+            let mut steps = 0;
+            for frame in 1..=1_200 {
+                // The cover stops half way, and the light goes on.
+                let shown = (frame - 1).min(600) / every;
+                let before = flow.at;
+                flow.step(f64::from(frame) / 120.0, 0.0, Some(f64::from(shown)));
+                if flow.at != before {
+                    steps += 1;
+                    let cover_moves = frame < 600 && frame % every == 0;
+                    assert!(frame == 1 || !cover_moves, "both in {frame} of {every}");
+                }
+            }
+            assert!((180..=310).contains(&steps), "{steps} steps for {every}");
+        }
     }
 
     #[test]
@@ -224,7 +251,7 @@ mod tests {
         let picture = || light.picture.rgba();
         let first = picture();
         for step in 1..=60 {
-            flow.step(f64::from(step) * STEP, 0.2);
+            flow.step(f64::from(step) * STEP, 0.2, None);
             // Green is the same in the whole cover, so only the shade may change it.
             for (i, px) in (0u32..).zip(picture().as_chunks::<4>().0) {
                 let row = i / SIDE;
@@ -233,9 +260,5 @@ mod tests {
             }
         }
         assert!(picture() != first);
-        assert!(
-            light.still.rgba() == first,
-            "it does not move behind the cover"
-        );
     }
 }

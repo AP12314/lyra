@@ -3,7 +3,7 @@
 
 use std::fs::OpenOptions;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
@@ -18,7 +18,8 @@ use crate::backend::Backend;
 const CAP: usize = 4;
 const MAX_LIST: u64 = 1024 * 1024;
 const MAX_FILM: u64 = 128 * 1024 * 1024;
-const DISK_MAX: u64 = 512 * 1024 * 1024;
+/// Some 60 covers in 4K, or 400 in 1080p.
+const DISK_MAX: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The films by cover, the last one asked for at the end. `None` while one loads, and for a cover
 /// that has none.
@@ -36,6 +37,11 @@ impl Films {
         self.get(song.artwork.as_ref()?)?
     }
 
+    /// Whether the film of `art` has moved long enough to have come in over the still cover.
+    pub fn moving(&self, art: &Artwork) -> bool {
+        (self.get(art).flatten()).is_some_and(|film| film.time() > 1.0)
+    }
+
     /// Films move only while someone is at the window.
     pub fn play(&self, on: bool) {
         for film in self.0.iter().filter_map(|(_, film)| film.as_ref()) {
@@ -48,11 +54,7 @@ impl Lyra {
     /// Loads the film of the album `song` is on, whose cover is `art`.
     pub fn want_film(&mut self, art: &Artwork, song: &str) {
         let side = self.motion_cover;
-        if side == 0
-            || self.offline_mode
-            || lyra_core::is_library_song_id(song)
-            || self.films.get(art).is_some()
-        {
+        if side == 0 || lyra_core::is_library_song_id(song) || self.films.get(art).is_some() {
             return;
         }
         if self.films.0.len() == CAP {
@@ -60,10 +62,14 @@ impl Lyra {
         }
         let key = art.url_template.clone();
         self.films.0.push((key.clone(), None));
-        let song = song.to_owned();
+        let (cover, song, offline) = (key.clone(), song.to_owned(), self.offline_mode);
         self.spawn(
             "moving cover",
-            move |be| fetch(be, &song, side),
+            move |be| {
+                let dir = art::disk_cache_dir()?.with_file_name("motion");
+                let path = dir.join(art::disk_cache_filename(&cover, side));
+                (kept(&path) || !offline && fetch(be, &song, side, &path).is_some()).then_some(path)
+            },
             move |s, path| {
                 let slot = s.films.0.iter_mut().find(|(k, _)| *k == key);
                 let (Some(slot), Some(path), true) = (slot, path, s.motion_cover == side) else {
@@ -88,24 +94,23 @@ impl Lyra {
     }
 }
 
-/// Blocking: call it on a worker.
-fn fetch(be: &Backend, song: &str, side: u32) -> Option<PathBuf> {
+/// Whether the film is on disk. That makes it the last one to go when new ones need room.
+fn kept(path: &Path) -> bool {
+    (OpenOptions::new().write(true).open(path))
+        .is_ok_and(|file| file.set_modified(SystemTime::now()).is_ok())
+}
+
+/// Puts the film on disk. Blocking: call it on a worker.
+fn fetch(be: &Backend, song: &str, side: u32, path: &Path) -> Option<()> {
     let master = be.catalog.motion_cover(song).ok()??;
-    let dir = art::disk_cache_dir()?.with_file_name("motion");
-    let path = dir.join(art::disk_cache_filename(&master, side));
-    if let Ok(file) = OpenOptions::new().write(true).open(&path) {
-        // The oldest ones make room for new ones.
-        let _ = file.set_modified(SystemTime::now());
-        return Some(path);
-    }
     let text = |url: &str| String::from_utf8(get(url, MAX_LIST)?).ok();
     let list = art::resolve_redirect(&master, pick(&text(&master)?, side)?)?;
     let parts = text(&list)?;
     let mut film = get(&art::resolve_redirect(&list, file(&parts)?)?, MAX_FILM)?;
     stand_alone(&mut film, &parts);
-    lyra_core::files::write_private_cache(&path, &film).ok()?;
-    art::prune_disk_cache_dir(&dir, DISK_MAX);
-    Some(path)
+    lyra_core::files::write_private_cache(path, &film).ok()?;
+    art::prune_disk_cache_dir(path.parent()?, DISK_MAX);
+    Some(())
 }
 
 fn get(url: &str, limit: u64) -> Option<Vec<u8>> {
@@ -268,6 +273,17 @@ mod tests {
         assert_eq!(moved, film(120, [0, 85]));
         // Not a film at all.
         stand_alone(&mut [0; 9], "");
+    }
+
+    #[test]
+    fn a_film_on_disk_is_found_and_goes_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("film.img");
+        assert!(!kept(&path) && !path.exists());
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        assert!(kept(&path));
+        assert!(path.metadata().unwrap().modified().unwrap() > SystemTime::UNIX_EPOCH);
     }
 
     #[test]

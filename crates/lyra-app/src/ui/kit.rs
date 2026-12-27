@@ -980,10 +980,23 @@ pub fn crossfade_artwork_surface(
     let film = (s.now.as_ref())
         .filter(|_| w >= 160.0 && !s.mini.active)
         .and_then(|song| motion_cover(s, art, &song.id, radius, t));
-    artwork_surface(s, art, w, h, radius, false, t)
-        .child_opt(cover)
-        .child_opt(film)
+    // Once the film has come in, nobody sees the still cover under it.
+    let base = if film.is_some() && art.is_some_and(|art| s.films.moving(art)) {
+        el().size(w, h)
+            .radius(radius)
+            .clip_rounded(radius)
+            .role("img")
+    } else {
+        artwork_surface(s, art, w, h, radius, false, t).child_opt(cover)
+    };
+    base.child_opt(film)
         .child_opt(bordered.then(|| artwork_border(radius, t).key("rim")))
+}
+
+/// For full layers that follow one another: the new one takes its place at once and the old one
+/// fades off it, so nothing behind shows through.
+pub fn fade_off() -> Transition {
+    Transition::asymmetric(Transition::identity(), Transition::opacity())
 }
 
 /// The moving version of a big cover, to add over the still one, for the album `song` is on. It is
@@ -1004,7 +1017,11 @@ pub fn motion_cover(
                 .radius(radius)
                 .clip_rounded(radius)
                 .video(film?, SurfaceFit::Fill)
-                .transition(Transition::opacity()),
+                .transition(if s.films.moving(art) {
+                    fade_off()
+                } else {
+                    Transition::opacity()
+                }),
         ),
         None => {
             let (art, song) = (art.clone(), song.to_owned());
