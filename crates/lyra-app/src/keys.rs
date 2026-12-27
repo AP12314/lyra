@@ -20,8 +20,8 @@ pub fn on_key_capture(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() || e.mods.ctrl || e.mods.cmd || e.mods.alt || e.mods.shift {
         return false;
     }
-    // In the font menu, Space picks the font.
-    if s.font_menu.is_some_and(|menu| menu.is_shown(s)) {
+    // In the font menu, Space picks the font. In a dialog it presses the focused button.
+    if s.font_menu.is_some_and(|menu| menu.is_shown(s)) || s.has_open_modal() {
         return false;
     }
     if matches!(&e.key, Key::Text(t) if t == " ") {
@@ -34,6 +34,15 @@ pub fn on_key_capture(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // These open another page or window, and a dialog or the first setup would stay in front.
+    // Ctrl+N makes a playlist of the songs that "Add to Playlist" is open for.
+    let new_playlist = e.is_command('n');
+    let opens_something =
+        new_playlist || is_miniplayer_shortcut(e) || ['f', 'l'].iter().any(|&c| e.is_command(c));
+    let dialog = s.has_open_modal() && !(new_playlist && s.add_playlist.is_some());
+    if opens_something && (dialog || crate::ui::first_run::shows(s)) {
+        return true;
+    }
     if is_miniplayer_shortcut(e) {
         s.toggle_miniplayer(tx);
         return true;
@@ -46,12 +55,21 @@ pub fn on_key(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
         tx.focus("search-input", true);
         return true;
     }
+    if e.is_command('r') {
+        if !tx.key_repeat() {
+            s.refresh();
+        }
+        return true;
+    }
     if e.is_command('l') {
         s.go_to_current(tx);
         return true;
     }
     if e.is_command('n') {
         if s.new_playlist.is_none() {
+            if s.mini.active {
+                s.set_miniplayer(false, tx);
+            }
             let tracks = s
                 .add_playlist
                 .as_ref()
@@ -87,7 +105,7 @@ pub fn on_key(s: &mut Lyra, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match &e.key {
-        Key::Text(t) if t == " " => s.toggle_play(),
+        Key::Text(t) if t == " " && !s.has_open_modal() => s.toggle_play(),
         Key::Text(t) if t == "/" && !s.mini.active && !s.has_open_modal() => {
             s.go(Page::Search);
             tx.focus("search-input", true);
@@ -171,10 +189,10 @@ pub fn on_button(s: &mut Lyra, button: PointerButton) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime, Tx};
 
     use super::{is_miniplayer_shortcut, on_button, on_key, on_key_capture};
-    use crate::app::{Lyra, Panel, Saved};
+    use crate::app::{Lyra, Page, Panel, Saved};
     use crate::backend::Backend;
     use lyra_core::PlayerState;
 
@@ -381,6 +399,10 @@ mod tests {
         assert!(!app.fullscreen);
         assert!(!on_key(&mut app, &text_key("l"), &mut tx));
         assert_eq!(app.panel, Panel::None);
+        let playing = app.status.state;
+        assert!(!on_key_capture(&mut app, &text_key(" "), &mut tx));
+        assert!(!on_key(&mut app, &text_key(" "), &mut tx));
+        assert_eq!(app.status.state, playing, "Space is for the dialog");
         assert!(!on_button(&mut app, PointerButton::Back));
         assert_eq!(app.page, crate::app::Page::Radio);
 
@@ -393,5 +415,25 @@ mod tests {
         assert!(!app.eq_open);
         assert!(app.smart_playlist_editor.is_none());
         assert!(app.new_playlist.is_none());
+    }
+
+    #[test]
+    fn shortcuts_that_open_a_page_wait_for_the_dialog_in_front() {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.sync = true;
+        app.go(Page::Radio);
+        app.open_equalizer();
+        for c in ['f', 'l', 'n'] {
+            let key = KeyEvent {
+                key: Key::Command(c),
+                mods: Mods {
+                    ctrl: true,
+                    cmd: true,
+                    ..Default::default()
+                },
+            };
+            assert!(on_key(&mut app, &key, &mut Tx::default()));
+        }
+        assert!(app.page == Page::Radio && app.new_playlist.is_none());
     }
 }

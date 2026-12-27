@@ -162,7 +162,7 @@ impl Lyra {
         if let Some(native) = &self.be.native {
             native.set_offline_mode(offline);
         }
-        self.configure_history();
+        self.hold_history();
         if !offline {
             self.art.clear_missing();
             self.show_info_toast("Offline Mode off — network access resumed");
@@ -175,6 +175,7 @@ impl Lyra {
                 self.refresh_startup_catalog();
                 self.maybe_auto_link();
             }
+            self.start_update_checks();
             if self.lastfm.is_active() && self.lastfm.queued_count > 0 {
                 self.lastfm_flush(false);
             }
@@ -389,32 +390,45 @@ impl Lyra {
                             !stop.load(Ordering::Relaxed)
                         },
                     ),
-                    None => Ok(()),
+                    None => Ok(Vec::new()),
                 };
                 #[cfg(not(feature = "real"))]
-                let result: lyra_core::Result<()> = {
+                let result: lyra_core::Result<Vec<String>> = {
                     let _ = (be, collection, quality, pending, stop);
-                    Ok(())
+                    Ok(Vec::new())
                 };
                 (result, list_with_statuses())
             },
             |s, (result, (list, statuses))| {
-                let job = s.downloads.active.take();
                 s.receive_downloads(list, statuses);
-                match result {
-                    Ok(()) => s.show_toast("Download complete"),
-                    Err(_) if job.is_some_and(|job| job.stopping()) => {
-                        s.show_info_toast("Download stopped. Finished songs are kept.");
-                    }
-                    Err(e) => {
-                        let message = format!("Download incomplete. {e}");
-                        s.downloads.problem = Some(message.clone());
-                        s.show_error_toast(message);
-                    }
-                }
+                s.finish_download(result);
                 true
             },
         );
+    }
+
+    /// `result` names the songs that could not be downloaded.
+    fn finish_download(&mut self, result: lyra_core::Result<Vec<String>>) {
+        let job = self.downloads.active.take();
+        match result {
+            Ok(failed) if failed.is_empty() => self.show_toast("Download complete"),
+            Ok(failed) => {
+                let problem = format!("Could not download: {}", failed.join(", "));
+                self.downloads.problem = Some(problem);
+                self.show_error_toast(match failed.len() {
+                    1 => "1 song could not be downloaded. See Downloaded.".to_owned(),
+                    n => format!("{n} songs could not be downloaded. See Downloaded."),
+                });
+            }
+            Err(_) if job.is_some_and(|job| job.stopping()) => {
+                self.show_info_toast("Download stopped. Finished songs are kept.");
+            }
+            Err(e) => {
+                let message = format!("Download incomplete. {e}");
+                self.downloads.problem = Some(message.clone());
+                self.show_error_toast(message);
+            }
+        }
     }
 
     /// Stops the running download. The songs it has finished stay.
@@ -675,6 +689,23 @@ mod tests {
     }
 
     #[test]
+    fn a_download_names_the_songs_it_left_out() {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.finish_download(Ok(vec!["One".into(), "Two".into()]));
+        assert_eq!(
+            app.downloads.problem.as_deref(),
+            Some("Could not download: One, Two")
+        );
+        let toast = app.toast.take().unwrap().text;
+        assert_eq!(toast, "2 songs could not be downloaded. See Downloaded.");
+
+        app.downloads.problem = None;
+        app.finish_download(Ok(Vec::new()));
+        assert!(app.downloads.problem.is_none());
+        assert_eq!(app.toast.take().unwrap().text, "Download complete");
+    }
+
+    #[test]
     fn collection_offline_status_summarizes_ready_partial_and_needs_key() {
         let mut app = Lyra::new(Backend::mock(), Saved::default());
         let upload = Track {
@@ -898,7 +929,7 @@ mod tests {
         assert!(matches!(app.results, Load::Failed(_)));
         app.search_now(true);
 
-        // AutoPlay and Apple play-history reporting must be suppressed offline.
+        // AutoPlay must be suppressed offline.
         app.play_tracks(
             vec![Track {
                 id: "100".into(),

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use lyra_core::{Album, Item, LibraryAdd, Lyrics, Playlist, RadioHome, Shelf, Track};
 
-use super::{LibTab, Load, Lyra, Page, apply_track_order, startup};
+use super::{LibTab, Load, Lyra, Page, PendingPlay, apply_track_order, startup};
 use crate::sort::{AlbumSort, ArtistSort, SongSort};
 
 const PAGE_CACHE: usize = 24;
@@ -36,6 +36,10 @@ fn merge_audio_traits(
         atmos: a.atmos || b.atmos,
     }
 }
+
+/// How long Apple's list may lack a song that was made a favourite here. After that it counts as
+/// taken back on another device.
+const FAVORITE_SYNC_SECS: f64 = 300.0;
 
 fn is_favorite_songs_playlist(p: &Playlist) -> bool {
     super::is_favorite_songs(p) || p.id == "p.favorites"
@@ -214,6 +218,9 @@ impl Lyra {
                     self.genres = Load::Idle;
                     self.load_genres();
                 }
+                if self.search_scope == crate::search::SearchScope::Library {
+                    self.forget_failed_library_loads();
+                }
                 self.results = Load::Idle;
                 self.search_now(true);
                 return;
@@ -281,6 +288,7 @@ impl Lyra {
         }
         let id = track.id.trim().to_owned();
         self.favorites.insert(id.clone());
+        self.favorited_here.insert(id.clone(), self.clock);
         self.recommender.note_favorite(track, true);
         self.persist_recommender();
         self.spawn_change(
@@ -293,6 +301,7 @@ impl Lyra {
             |_, ()| {},
             move |s| {
                 s.favorites.remove(&id);
+                s.favorited_here.remove(&id);
             },
         );
     }
@@ -539,29 +548,6 @@ impl Lyra {
         changed
     }
 
-    fn seed_play_stats_from_shelves(&mut self, shelves: &[Shelf]) {
-        let mut recent_tracks = Vec::new();
-        for sh in shelves {
-            let is_recent = sh.id == "recently-played"
-                || sh.id == "recent"
-                || sh.title.eq_ignore_ascii_case("recently played");
-            if !is_recent {
-                continue;
-            }
-            for item in &sh.items {
-                if let Item::Track(tr) = item {
-                    recent_tracks.push(tr.clone());
-                }
-            }
-        }
-        if !recent_tracks.is_empty() {
-            let now = crate::recommend::now_unix_secs();
-            if self.play_stats.seed_recently_played(&recent_tracks, now) {
-                self.persist_play_stats();
-            }
-        }
-    }
-
     fn already_in_library(&self, kind: LibraryAdd, id: &str) -> bool {
         match kind {
             LibraryAdd::Song | LibraryAdd::MusicVideo => {
@@ -581,36 +567,82 @@ impl Lyra {
     /// The library changed, so lists asked for before are out of date and get dropped when they
     /// arrive. Those that were still loading start over.
     pub(super) fn library_changed(&mut self) {
+        self.outdate_library_lists();
+        self.ensure_library_page();
+    }
+
+    fn outdate_library_lists(&mut self) {
         self.library_epoch = self.library_epoch.wrapping_add(1);
         startup::reset_loading(&mut self.recent);
         startup::reset_loading(&mut self.lib_albums);
         startup::reset_loading(&mut self.lib_songs);
         startup::reset_loading(&mut self.lib_playlists);
+        startup::reset_loading(&mut self.lib_artists);
+    }
+
+    fn ensure_library_page(&mut self) {
         if matches!(self.page, Page::Library(_) | Page::SmartPlaylist(_)) {
             self.ensure_page(&self.page.clone());
         }
     }
 
+    /// Asks for the changed lists again. The ones on screen stay until the new ones are here: a
+    /// large library takes a while.
     fn refresh_library_lists(&mut self, kind: LibraryAdd) {
-        self.library_changed();
-        self.recent = Load::Idle;
+        self.outdate_library_lists();
+        let before = std::mem::replace(&mut self.startup.force_refresh, true);
         self.load_recent();
-        match kind {
-            LibraryAdd::Song | LibraryAdd::MusicVideo => {
-                self.lib_songs = Load::Idle;
-                self.load_library_songs();
-            }
-            LibraryAdd::Album => {
-                self.lib_albums = Load::Idle;
-                self.load_library_albums();
-                self.lib_songs = Load::Idle;
-                self.load_library_songs();
-            }
-            LibraryAdd::Playlist => {
-                self.lib_playlists = Load::Idle;
-                self.load_library_playlists();
-            }
+        if kind == LibraryAdd::Playlist {
+            self.load_library_playlists();
+        } else {
+            self.load_library_songs();
+            self.load_library_artists();
         }
+        if kind == LibraryAdd::Album {
+            self.load_library_albums();
+        }
+        self.startup.force_refresh = before;
+        self.ensure_library_page();
+    }
+
+    /// Gets the page on screen, Home and the library again, for changes made on another device.
+    pub fn refresh(&mut self) {
+        if self.offline_mode {
+            self.show_info_toast("Turn off Offline Mode to refresh.");
+            return;
+        }
+        match self.page.clone() {
+            Page::Album(id) => drop(self.albums.remove(&id)),
+            Page::Playlist(id) => drop(self.playlists.remove(&id)),
+            Page::Artist(id) => drop(self.artists.remove(&id)),
+            Page::Genre(id) => drop(self.genre_pages.remove(&id)),
+            Page::Browse => self.browse = Load::Idle,
+            Page::Radio => self.radio = Load::Idle,
+            Page::Library(LibTab::Artists) => self.lib_artist_detail.clear(),
+            _ => {}
+        }
+        // Favourites taken back on another device are found by loading their playlist again.
+        let lists = self.lib_playlists.ready().into_iter().flatten();
+        if let Some(favorites) = lists.into_iter().find(|p| is_favorite_songs_playlist(p)) {
+            self.playlists.remove(&favorites.id);
+        }
+        self.be.forget_catalog_cache();
+        let play = self.pending_play.take();
+        self.refresh_startup_catalog();
+        // The load that a Play button waited for starts over with it.
+        match play {
+            Some(PendingPlay::Album { id, start }) => self.play_album(&id, start),
+            Some(PendingPlay::Playlist { id, start }) => self.play_playlist(&id, start),
+            other => self.pending_play = other,
+        }
+        if self.page == Page::Search {
+            self.search_cache.clear();
+            self.search_now(false);
+        }
+        if let Some(id) = self.now.as_ref().map(|track| track.id.clone()) {
+            self.load_lyrics(&id);
+        }
+        self.show_info_toast("Refreshing");
     }
 
     /// Starts whatever the page needs.
@@ -685,7 +717,6 @@ impl Lyra {
         }
         if let Ok(shelves) = &r {
             self.record_popular_shelves(shelves);
-            self.seed_play_stats_from_shelves(shelves);
             if self.sync || self.page == Page::Home {
                 self.want_shelf_art(shelves);
             }
@@ -928,7 +959,15 @@ impl Lyra {
                 if let Some(order) = s.track_order.get(id) {
                     p.tracks = apply_track_order(std::mem::take(&mut p.tracks), order);
                 }
-                s.seed_favorites_from_playlist(p);
+                if is_favorite_songs_playlist(p) {
+                    // The whole list, so what it lacks is no favourite any more.
+                    s.favorites.clear();
+                    s.seed_favorites_from_playlist(p);
+                    let recent = s.clock - FAVORITE_SYNC_SECS;
+                    s.favorited_here
+                        .retain(|id, at| *at > recent && !s.favorites.contains(id));
+                    s.favorites.extend(s.favorited_here.keys().cloned());
+                }
                 if s.sync || matches!(&s.page, Page::Playlist(cur) if cur == id) {
                     s.want_art(p.artwork.as_ref(), crate::art::LARGE);
                     s.want_arts(
@@ -1475,7 +1514,7 @@ impl Lyra {
 
     pub fn load_library_artists(&mut self) {
         self.spawn_startup_load(
-            ("library artists", "artists", false),
+            ("library artists", "artists", true),
             |s| &mut s.lib_artists,
             |be| be.catalog.library_artists(),
             |s, list| {
@@ -1863,6 +1902,53 @@ mod tests {
     }
 
     #[test]
+    fn adding_to_the_library_keeps_the_lists_on_screen_until_the_new_ones_arrive() {
+        let mut app = player();
+        app.load_library_songs();
+        app.load_library_artists();
+        app.defer_spawns = true;
+        app.add_album_to_library("album-3");
+        app.deferred_spawns.remove(0)(&mut app);
+        assert!(app.lib_songs.ready().is_some() && app.lib_artists.ready().is_some());
+        // Recently added, songs, artists and albums.
+        assert_eq!(app.deferred_spawns.len(), 4);
+    }
+
+    #[test]
+    fn refresh_keeps_a_waiting_play_button_and_searches_again() {
+        let mut app = player();
+        app.defer_spawns = true;
+        app.play_album("album-0", crate::queue::Start::Play);
+        app.refresh();
+        while !app.deferred_spawns.is_empty() {
+            app.deferred_spawns.remove(0)(&mut app);
+        }
+        assert!(app.now.is_some());
+
+        let mut app = player();
+        app.go(Page::Search);
+        app.query = rune::TextEdit::new("Neon");
+        app.search_now(true);
+        assert!(app.results.ready().is_some());
+        app.results = Load::Idle;
+        app.refresh();
+        assert!(app.results.ready().is_some());
+    }
+
+    #[test]
+    fn refresh_gets_the_open_page_again() {
+        let mut app = player();
+        app.go(Page::Album("album-0".into()));
+        app.defer_spawns = true;
+        app.refresh();
+        assert!(matches!(app.albums.get("album-0"), Some(Load::Loading)));
+        while !app.deferred_spawns.is_empty() {
+            app.deferred_spawns.remove(0)(&mut app);
+        }
+        assert!(app.albums["album-0"].ready().is_some());
+    }
+
+    #[test]
     fn a_favorite_apple_refuses_is_taken_back_and_reported() {
         let mut lyra = player();
         let track = Track {
@@ -2105,6 +2191,24 @@ mod tests {
     }
 
     #[test]
+    fn a_favourite_taken_back_elsewhere_goes_with_the_next_refresh() {
+        let mut app = player();
+        app.load_library_playlists();
+        app.maybe_load_favorite_songs_playlist();
+        app.favorites.insert("taken-back".into());
+        app.favorites.insert("just-chosen".into());
+        app.favorited_here.insert("just-chosen".into(), app.clock);
+        app.refresh();
+        app.maybe_load_favorite_songs_playlist();
+        assert!(!app.favorites.contains("taken-back"));
+        assert!(app.favorites.contains("just-chosen"));
+        app.clock += FAVORITE_SYNC_SECS + 1.0;
+        app.refresh();
+        app.maybe_load_favorite_songs_playlist();
+        assert!(app.favorites.is_empty(), "Apple has had time to list it");
+    }
+
+    #[test]
     fn an_account_change_drops_stale_catalog_results() {
         let mut app = player();
         app.favorites.insert("song".into());
@@ -2189,7 +2293,7 @@ mod tests {
     }
 
     #[test]
-    fn library_adds_mark_unplayed_and_home_recently_played_seeds_play_stats() {
+    fn library_adds_mark_unplayed() {
         let mut app = player();
         app.load_album("album-3");
         let track = app
@@ -2214,20 +2318,6 @@ mod tests {
         };
         app.add_track_to_library(&fail);
         assert!(!app.play_stats.is_unplayed(&fail));
-
-        // Recently Played shelf on Home seeds play_stats so synced plays clear unplayed dot.
-        let req = app.home_request;
-        assert!(app.finish_home(
-            app.catalog_gen,
-            req,
-            Ok(vec![Shelf {
-                id: "recently-played".into(),
-                title: "Recently Played".into(),
-                items: vec![Item::Track(track.clone())],
-            }]),
-        ));
-        assert!(!app.play_stats.is_unplayed(&track));
-        assert_eq!(app.play_stats.play_count(&track), 1);
     }
 
     #[test]

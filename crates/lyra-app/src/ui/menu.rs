@@ -224,11 +224,12 @@ pub fn lines(s: &Lyra, target: &MenuTarget) -> Vec<Line> {
             if s.can_add_rest(id) {
                 v.push(item("add-rest", "Add the Rest"));
             }
-            let library = s
-                .playlists
-                .get(id)
-                .and_then(Load::ready)
-                .is_some_and(|p| p.is_library);
+            // One that was never opened is known from the list of the library's playlists.
+            let library = id.starts_with("p.")
+                || s.playlists
+                    .get(id)
+                    .and_then(Load::ready)
+                    .is_some_and(|p| p.is_library);
             if library {
                 v.extend([
                     Line::Sep,
@@ -309,6 +310,10 @@ pub fn lines(s: &Lyra, target: &MenuTarget) -> Vec<Line> {
             if let Some(job) = downloading {
                 lines.push(item_if("stop-download", "Stop Download", !job.stopping()));
             } else if stored.is_some_and(|c| c.complete()) {
+                if ready {
+                    // In the quality chosen now, and with the songs added since.
+                    lines.push(item_if("download", "Download again", !busy));
+                }
                 lines.push(item_if("remove-download", "Remove download", !busy));
             } else {
                 lines.push(item_if("download", "Download", !busy && ready));
@@ -542,7 +547,7 @@ pub fn open(s: &mut Lyra, tx: &mut Tx, target: MenuTarget, anchor: String) {
     });
 }
 
-fn song_share_url(storefront: &str, track: &Track) -> Option<String> {
+pub fn song_share_url(storefront: &str, track: &Track) -> Option<String> {
     share::song_link(
         storefront,
         &track.id,
@@ -751,6 +756,18 @@ mod tests {
         let actions = ids(&lines(&s, &target));
         assert!(actions.contains(&"remove-download"));
         assert!(!actions.contains(&"download"));
+
+        // A finished download can be replaced in another quality.
+        let playable = MenuTarget::Track {
+            track: Box::new(Track {
+                id: "1".into(),
+                ..Default::default()
+            }),
+            playlist: None,
+        };
+        let actions = lines(&s, &playable);
+        assert!(titles(&actions).contains(&"Download again".to_string()));
+        assert!(ids(&actions).contains(&"remove-download"));
     }
 
     #[test]

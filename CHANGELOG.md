@@ -11,6 +11,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - When only part of a long playlist reaches Apple Music, "Add the Rest" adds the songs that aren't in it. The button is in the message and in the playlist's "…" menu until you close Lyra. It can take half a minute, because Apple Music shows new songs with a delay and Lyra checks what arrived first.
 - Now Playing has a moving light behind it, mixed from the colours of the cover. It speeds up with the bass of the song on Linux and holds still with Reduce Motion or while paused.
 - Backing vocals appear in smaller type under the line they answer, only while it is sung.
+- Covers of albums, playlists, songs and artists have a menu with Play Next, Add to Playlist, Download and more. Right-click the cover, or use its "…" button.
+- Albums with several discs show where each disc begins.
+- Press Ctrl+R to load the open page, Home and your library again, for example after adding a song on your phone.
 - Stop a running download with the Stop button on the Downloaded page or from the menu of what you are downloading. The songs it has finished stay.
 
 ### Changed
@@ -22,6 +25,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Album and playlist pages have a new header, sidebar rows say what each item is, and favourites are a star.
 - Large covers load at 1200 pixels instead of 600, so they are sharp on high-resolution displays.
 - Lyrics in the Sans font use SF Pro Display when it is installed, but no longer the variable SF Pro font. It is drawn too wide and takes 40 MB of memory. You can still choose it in Settings.
+- The crossfade setting says that songs with different sample rates follow each other without a blend.
 
 ### Fixed
 - Lyra says so when a song, album or playlist can't be added to your library. Before, the mark disappeared again without a word.
@@ -31,6 +35,47 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyrics keep up better with 120 Hz displays, and scrolling takes less of the graphics card (#69).
 - Lyra no longer closes when a sheet for a new playlist goes away while you type in it, for example because the MiniPlayer opens from the tray.
 - Lyra no longer closes on a malformed date in a song that a smart playlist sorts or filters by date.
+- Artists from your library open their Apple Music page from search, and Play starts their station. Artists that are only in your uploads open in your library.
+- When you switch quickly between audio outputs, the last one you choose is used. A slow one that failed could stop the music.
+- Searching your library finds titles made of symbols, like "÷".
+- Song info for your uploads opens without asking Apple for a song it doesn't have.
+- Pin Playlist is in the menu of playlists you haven't opened yet.
+- The queue shows 50 songs and says how many more there are.
+- Pages that can't load show the real reason. "Check your connection" is only there when the connection is the problem.
+- Shuffle and repeat are off while a station plays, because they do nothing there.
+- With the Apple Music playbar style, the "…" menu is there when nothing plays.
+- Turning shuffle off while a Play Next song plays goes on with the album. The rest of it used to be gone. Waiting Play Next songs also stay next when you turn shuffle on or off.
+- In the terminal player, picking a song in the queue plays the song you see and keeps the rest of the window's queue. It used to cut the queue to about 50 songs.
+- The terminal player goes on with the next song when Apple refuses one, and shows why. It used to stop there, or try the same song again.
+- The terminal player no longer stops responding when a newly chosen album or playlist can't start.
+- Without the window, the terminal player follows your sound settings: output device, equalizer, Sound Check, transitions and Sing-Along.
+- Searching in the terminal player finds artists, and R in an open album or playlist loads that one again.
+- Chinese, Japanese and Korean titles no longer break the lines of the terminal player, and song lengths fit in narrow terminals.
+- On Windows, `lyra-cli` uses your sign-in from the window, and `lyra-cli play` plays instead of ending with an error.
+- The AppImage starts the terminal player with commands such as `tui` or `search`.
+- Play and Shuffle on a playlist follow the sorting and filter you see.
+- When an album or playlist can't be loaded, its Play button says why. It used to do nothing.
+- Clicking a music video opens it in your browser and leaves your music playing. It used to stop the music with "This song is unavailable". Music videos in a playlist are skipped.
+- A station asks Apple again when its next songs couldn't be loaded. It used to stop for good after a short connection problem.
+- Ctrl+L scrolls to the playing song in sorted and filtered lists, and works from the MiniPlayer.
+- Ctrl+F, Ctrl+L, Ctrl+N and Ctrl+Alt+M no longer open something behind a dialog or the first setup.
+- With AutoPlay, the music goes on when Apple first has no songs to suggest at the end of the queue. It used to stop for good.
+- A song you removed from your favorites on another device loses its star when you refresh.
+- After starting in Offline Mode, Lyra checks for updates again once you go online.
+- A sound quality you choose while a song is paused applies when you press Play.
+- You stay signed in when the web token that Lyra gets from Apple runs out, which happens every 70 days. Lyra gets the next one by itself. It used to end your library session and stop Apple Music songs until you signed in again.
+- When Apple does end your library session, Lyra always says so, and Apple Music songs keep playing.
+- Signing in again always renews the library session too. It used to keep the old one, also for another Apple Account.
+- Your library stays on screen while Lyra loads it again after you add something. It used to go empty, which took long in a large library. A new album's artist appears in Artists right away.
+- Songs you play in Offline Mode reach your Apple Music history when you go online. Turning Offline Mode on used to delete the plays that were still waiting.
+- Home shows Recently Played once when Lyra isn't in English.
+- After you change the quality, Dolby Atmos or Spatial Audio while paused, the next song follows without a gap again, and crossfade and AutoMix work.
+- Sound Check no longer plays the stereo version of a song at the level it measured for the Dolby Atmos version, or the other way round. Lyra measures your songs again as you play them.
+- Turning Sound Check on or off or changing its target just before a song ends reaches the next song too. It used to jump to the old level and stay there until it ended.
+- Sound Check follows when a song changes between Dolby Atmos and stereo with your connection. The stereo version used to keep the level meant for the Dolby Atmos one until the song ended.
+- Sound Check also learns the level of a song whose quality changed with your connection while it played.
+- Your uploaded AAC songs follow each other without a gap when they belong together. Lyra used to play the short silence that AAC files have at their start and end.
+- Search marks artists that are in your library.
 - Media controls on Linux can show and set shuffle and repeat, bring a covered window to the front, and go back on the first song. They also follow a volume set with `lyra vol`.
 - Notifications on Linux show names with "&" or "<" in full, and always the newest song when you skip quickly.
 - When Last.fm refuses your API key, Settings says so. Scrobbling used to stop without a word.
@@ -40,8 +85,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - After one of your uploaded songs, the Apple Music songs that follow change quality with your connection again.
 - Turning Offline Mode off while Lyra is still starting works. Apple Music songs used to fail until you turned it on and off again.
 - Turning Offline Mode on stops a running download. It used to go on using the network.
+- A playlist download goes on when one song can't be downloaded, and the Downloaded page names the songs that are missing. Before, it stopped at that song every time.
+- Downloading an album, playlist or song again after choosing another quality replaces the files. "Download again" is in the "…" menu, and it also gets songs that were added to a playlist since.
+- Downloads marked "Available offline" also play when the connection is gone and Offline Mode is off.
+- Seeking in a song works after its download was removed.
+- If the key of a download no longer works in Offline Mode, Lyra says how to refresh it instead of showing a general error.
 - Trying an interrupted playlist download again no longer downloads finished songs a second time after the playlist was changed.
 - Messages about playback and downloads no longer begin with "engine:".
+- Searching Your Library says when a part of it couldn't be loaded, with a button to try again. It used to say there were no matches.
+- Space presses the focused button in a dialog. It used to pause the music behind it.
+- Uninstalling on Linux leaves programs alone that only share Lyra's command names, and installing no longer replaces them.
+- A song goes on when the network is away for a while, as long as enough of it has arrived. Before, a few seconds without a network could stop it a minute later.
+- Lyra can change the quality again after a long pause, when the address of the song has expired.
+- If the Apple Music session can't start, for example because another Lyra is using it, Lyra tries again when you play a song and tells you the reason. Before, it asked you to sign in until you restarted it.
+- When a song can't be played, Lyra says why and goes on with the next one. Without a connection it stays where it is.
+- A song whose download is damaged is streamed when you are online.
+- Songs play on networks that only have IPv6.
+- On Windows, a song goes on after the PC was asleep instead of failing with "no progress".
 
 ## [0.7.2] - 2026-12-27
 

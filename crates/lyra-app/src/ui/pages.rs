@@ -612,6 +612,13 @@ fn search(s: &Lyra, w: f32, sidebar_docked: bool, t: Theme) -> El {
     if s.search_scope == SearchScope::Library {
         let lib = s.library_search_results(query);
         if lib.is_empty() {
+            match s.library_search_gap() {
+                Some(Load::Failed(why)) => {
+                    return c.child(failed("library-search-failed", &why, t));
+                }
+                Some(_) => return c.child(loading("library-search-loading", t)),
+                None => {}
+            }
             let mut empty = col()
                 .key("no-lib-results")
                 .w_full()
@@ -637,6 +644,22 @@ fn search(s: &Lyra, w: f32, sidebar_docked: bool, t: Theme) -> El {
                 );
             }
             return c.child(empty);
+        }
+        if matches!(s.library_search_gap(), Some(Load::Failed(_))) {
+            let missing = "Part of your library couldn't be loaded, so matches may be missing.";
+            c = c.child(
+                row()
+                    .key("library-search-partial")
+                    .w_full()
+                    .flex_wrap()
+                    .gaps(12.0, 8.0)
+                    .items_center()
+                    .child(kit::label(missing, theme::BODY, t.text2))
+                    .child(
+                        kit::secondary_btn("library-search-partial-retry", None, "Try Again", t)
+                            .on_press(|s: &mut Lyra| s.retry_load()),
+                    ),
+            );
         }
         return search_results_body(c, s, &lib.results, &lib.smart_playlists, &[], w, t);
     }
@@ -1216,7 +1239,7 @@ fn top_results(s: &Lyra, top: &[Item], songs: &[Track], w: f32, t: Theme) -> El 
             Item::Artist(ar) => s
                 .lib_artists
                 .ready()
-                .is_some_and(|list| list.iter().any(|entry| entry.id == ar.id)),
+                .is_some_and(|list| list.iter().any(|entry| entry.is_catalog(&ar.id))),
             Item::Station(_) => false,
         };
         let kind_meta = if in_lib {
@@ -1956,6 +1979,39 @@ pub(crate) fn song_row(
         )
 }
 
+const DISC_H: f32 = 38.0;
+
+/// The disc that begins at each song, for an album that has more than one.
+fn disc_starts(tracks: &[Track]) -> Vec<Option<u32>> {
+    if !tracks.iter().any(|track| track.disc_number > Some(1)) {
+        return Vec::new();
+    }
+    let mut last = None;
+    tracks
+        .iter()
+        .map(|track| {
+            let disc = track.disc_number.filter(|&disc| last != Some(disc));
+            last = track.disc_number.or(last);
+            disc
+        })
+        .collect()
+}
+
+fn disc_heading(disc: u32, t: Theme) -> El {
+    row()
+        .key("disc")
+        .w_full()
+        .h(DISC_H)
+        .px(10.0)
+        .pb(8.0)
+        .items_end()
+        .child(kit::label(
+            format!("Disc {disc}"),
+            theme::SMALL_STRONG,
+            t.text2,
+        ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn track_scroller(
     s: &Lyra,
@@ -1987,6 +2043,8 @@ fn track_scroller(
         tracks.last().map(|t| t.id.as_str()),
         order_ver,
     );
+    let discs: Rc<[Option<u32>]> = disc_starts(tracks).into();
+    let starts = Rc::clone(&discs);
     let list = col()
         .key("tracks")
         .w_full()
@@ -2003,7 +2061,7 @@ fn track_scroller(
                     return el();
                 };
                 let p = page2.clone();
-                song_row(
+                let song = song_row(
                     s,
                     tr,
                     i,
@@ -2020,9 +2078,18 @@ fn track_scroller(
                         Page::Playlist(id) => s.play_playlist(&id.clone(), Start::Track(i)),
                         _ => {}
                     },
-                )
+                );
+                match discs.get(i).copied().flatten() {
+                    Some(disc) => col().w_full().child(disc_heading(disc, t)).child(song),
+                    None => song,
+                }
             },
         )
+        .virtual_row_heights(move |_: &Lyra, i| match starts.get(i) {
+            Some(Some(_)) => row_h + DISC_H,
+            _ => row_h,
+        })
+        .virtual_row_heights_version(&version)
         .virtual_rows_version(version)
         .virtual_overscan(1.0, 0.5)
         .virtual_fill(VirtualFill::Lazy);
@@ -2291,17 +2358,11 @@ fn playlist_page(s: &Lyra, id: &str, lead: f32, pad: f32, trail: f32, w: f32, t:
                 },
                 w,
                 t,
-                move |s, start| s.play_playlist(&pid, start),
+                move |s, start| s.play_shown_playlist(&pid, start),
                 move |s| s.add_playlist_to_library(&pid_add),
             );
-            let sort = s.library_sort.playlist_tracks;
-            let desc = s.library_sort.playlist_tracks_desc;
-            let query = s.playlist_filter.text.as_str();
-            let filtered = !query.trim().is_empty();
-            let indices = s
-                .lib_view_cache
-                .borrow_mut()
-                .playlist_tracks(id, &p.tracks, sort, desc, query);
+            let filtered = !s.playlist_filter.text.trim().is_empty();
+            let indices = s.shown_playlist_tracks(id, &p.tracks);
             let tools = playlist_tools(s, indices.len(), p.tracks.len(), filtered, t);
             let foot = if filtered && indices.is_empty() {
                 None
@@ -2802,6 +2863,36 @@ mod tests {
     }
 
     #[test]
+    fn a_library_search_says_when_songs_could_not_be_loaded() {
+        use rune::{Env, Runtime, TextEdit};
+        let mut app = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        app.sync = true;
+        app.boot();
+        app.page = Page::Search;
+        app.search_scope = SearchScope::Library;
+        app.query = TextEdit::new("zzqx nothing");
+        app.lib_songs = Load::Failed("network: unreachable".into());
+        app.lib_albums = Load::Ready(Vec::new());
+        app.lib_artists = Load::Ready(Vec::new());
+        app.lib_playlists = Load::Ready(Vec::new());
+        let mut rt = Runtime::new(app, crate::ui::view, (1440.0, 900.0), Env::default());
+        rt.frame(0.0);
+        rt.click("library-search-failed-retry");
+        rt.frame(0.1);
+        assert!(rt.state.lib_songs.ready().is_some(), "the songs load again");
+        assert!(rt.state.library_search_gap().is_none());
+
+        // Also above what the rest of the library matched.
+        rt.state.lib_albums = Load::Ready(vec![lyra_core::mock::album(0)]);
+        rt.state.lib_songs = Load::Failed("network: unreachable".into());
+        rt.state.query = TextEdit::new("midnight");
+        rt.frame(0.2);
+        rt.click("library-search-partial-retry");
+        rt.frame(0.3);
+        assert!(rt.state.library_search_gap().is_none());
+    }
+
+    #[test]
     fn song_row_artist_and_album_links_navigate_without_playing() {
         use rune::{Env, Runtime, TextEdit};
         let track = Track {
@@ -3128,10 +3219,10 @@ mod tests {
         assert!(rt.find("playlist-filter-empty").is_none());
         assert!(rt.find("trk-a-0").is_some());
 
-        // Hero Play still works seamlessly
+        // Hero Play starts with the first song shown, not the playlist's own first one.
         rt.click("hero-play");
         rt.frame(0.05);
-        assert_eq!(rt.state.now.as_ref().map(|t| t.id.as_str()), Some("trk-z"));
+        assert_eq!(rt.state.now.as_ref().map(|t| t.id.as_str()), Some("trk-a"));
 
         // Return sort to Manual asc -> reorder re-enabled
         rt.click("playlist-sort-btn");
@@ -3315,5 +3406,31 @@ mod tests {
         rt.frame(0.1);
         assert!(rt.state.recent_searches.is_empty());
         assert!(rt.find("recent-searches-clear").is_none());
+    }
+
+    #[test]
+    fn albums_with_several_discs_say_where_each_begins() {
+        let on = |disc| Track {
+            disc_number: disc,
+            ..Default::default()
+        };
+        assert!(disc_starts(&[on(Some(1)), on(Some(1)), on(None)]).is_empty());
+        let two = [on(Some(1)), on(None), on(Some(2)), on(Some(2))];
+        assert_eq!(disc_starts(&two), [Some(1), None, Some(2), None]);
+    }
+
+    #[test]
+    fn a_cover_has_a_menu_for_an_album_that_was_never_opened() {
+        use rune::{Env, Runtime};
+        let mut app = Lyra::new(crate::backend::Backend::mock(), Default::default());
+        app.sync = true;
+        app.boot();
+        let mut rt = Runtime::new(app, crate::ui::view, (1280.0, 1200.0), Env::default());
+        rt.frame(0.0);
+        rt.click("more-card-shelf-new-album-9");
+        rt.frame(0.1);
+        let menu = rt.state.menu.as_ref().expect("an open menu");
+        assert_eq!(menu.target, MenuTarget::Album("album-9".into()));
+        assert!(rt.find("menu-next").is_some());
     }
 }

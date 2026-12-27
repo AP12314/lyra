@@ -18,12 +18,12 @@ use analysis::{Analyses, Lookup};
 pub use downloads::{OFFLINE_LEASE_TTL_SECS, OfflineStatus, download_store, media_cache};
 use loudness_cache::{CacheSaver, LoudnessCache};
 use lyra_audio::{
-    ChannelLayout, Decoder, Equalizer, Handoff, Output, Player, PlayerState as AudioState,
-    QueueHandle,
+    ChannelLayout, Decoder, Equalizer, Handoff, Loudness, Output, Player,
+    PlayerState as AudioState, QueueHandle,
 };
 use lyra_core::{
     AudioOutputDevice, Blend, Credentials, DrmAccount, DrmAuthStep, EqualizerSettings, Error,
-    LosslessStatus, LoudnessSettings, OutputKind, Playback, PlaybackPref, PlayerState,
+    Failure, LosslessStatus, LoudnessSettings, OutputKind, Playback, PlaybackPref, PlayerState,
     PlayerStatus, QualityPref, Result, SingAlongSettings, SpatialMode, StreamQuality, Track,
     TransitionMode,
 };
@@ -223,27 +223,6 @@ pub(crate) struct LiveUpdate {
     pub download: Option<Canceller>,
 }
 
-/// Known loudness source for a track before online measurement finishes:
-/// (1) cached EBU R128 measurement or (2) Apple `iTunNORM` Sound Check atom.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct KnownLoudness {
-    pub integrated_lufs: f32,
-    pub peak: Option<f32>,
-}
-
-impl KnownLoudness {
-    pub(crate) fn from_sound_check(sc: SoundCheck) -> Self {
-        Self {
-            integrated_lufs: lyra_core::DEFAULT_TARGET_LUFS - sc.gain_db,
-            peak: sc.peak,
-        }
-    }
-
-    pub(crate) fn gain_db(self, target_lufs: f32) -> f32 {
-        lyra_audio::compute_gain_db(self.integrated_lufs, self.peak, target_lufs)
-    }
-}
-
 /// Resolves per-track loudness in priority order:
 /// 1. Cached measured EBU R128 LUFS from [`LoudnessCache`]
 /// 2. Apple `iTunNORM` Sound Check metadata from fMP4 `moov`
@@ -251,15 +230,19 @@ impl KnownLoudness {
 pub(crate) fn resolve_known_loudness(
     cache: &Mutex<LoudnessCache>,
     track_id: &str,
+    atmos: bool,
     sound_check: Option<SoundCheck>,
-) -> Option<KnownLoudness> {
-    if let Some((integrated_lufs, peak)) = lock(cache).get(track_id) {
-        return Some(KnownLoudness {
+) -> Option<Loudness> {
+    if let Some((integrated_lufs, peak)) = lock(cache).get(&loudness_cache::key(track_id, atmos)) {
+        return Some(Loudness {
             integrated_lufs,
             peak: Some(peak),
         });
     }
-    sound_check.map(KnownLoudness::from_sound_check)
+    sound_check.map(|sc| Loudness {
+        integrated_lufs: lyra_core::DEFAULT_TARGET_LUFS - sc.gain_db,
+        peak: sc.peak,
+    })
 }
 
 /// Maximum playback start offset (`2 s`) eligible to save a live loudness measurement to cache.
@@ -309,6 +292,7 @@ pub(crate) fn eligible_loudness_coverage(
 pub(crate) fn record_measurement_if_eligible(
     cache: &Mutex<LoudnessCache>,
     track_id: &str,
+    atmos: bool,
     integrated_lufs: f32,
     peak: f32,
     start: Duration,
@@ -322,7 +306,8 @@ pub(crate) fn record_measurement_if_eligible(
     else {
         return false;
     };
-    lock(cache).record_with_coverage(track_id.to_owned(), integrated_lufs, peak, coverage)
+    let key = loudness_cache::key(track_id, atmos);
+    lock(cache).record_with_coverage(key, integrated_lufs, peak, coverage)
 }
 
 pub(crate) fn record_completed_if_eligible(
@@ -333,6 +318,7 @@ pub(crate) fn record_completed_if_eligible(
     record_measurement_if_eligible(
         cache,
         &m.track_id,
+        m.atmos,
         m.integrated_lufs,
         m.peak,
         m.start_offset,
@@ -349,7 +335,6 @@ pub(crate) struct PromotedCurrent {
     pub meta: TrackMeta,
     pub duration: Duration,
     pub downloaded: bool,
-    pub known_loudness: Option<KnownLoudness>,
     pub has_sound_check: bool,
 }
 
@@ -370,7 +355,6 @@ pub(crate) struct TransitionBridgeState {
     pub live_transitions: u64,
     pub queued_id: Option<String>,
     pub queued_generation: Option<u64>,
-    pub queued_known_loudness: Option<KnownLoudness>,
     pub next_cancel: Option<Arc<Cancels>>,
     pub active_cancels: Vec<Arc<Cancels>>,
     pub pending_live: VecDeque<LiveUpdate>,
@@ -439,7 +423,6 @@ impl TransitionBridge {
         }
         st.queued_id = None;
         st.queued_generation = None;
-        st.queued_known_loudness = None;
         true
     }
 
@@ -475,8 +458,6 @@ struct Current {
     /// The rendition playing, which the supervisor or seamless transitions may change.
     live: Arc<Mutex<Live>>,
     downloaded: bool,
-    /// Known loudness (cached EBU R128 or `iTunNORM`) for live `target_lufs` recalculation.
-    known_loudness: Option<KnownLoudness>,
     /// True when the active track carried Apple `iTunNORM` Sound Check metadata.
     has_sound_check: bool,
     /// True once the finished track's online EBU R128 measurement was saved to the cache.
@@ -511,11 +492,7 @@ impl Current {
     fn record_measurements(&mut self, cache: &Mutex<LoudnessCache>, finished: bool) -> bool {
         let completed = self.player.take_completed_measurements();
         let active_reading = (!self.measurement_persisted)
-            .then(|| {
-                let (lufs, peak) = self.player.measured_lufs()?;
-                let secs = self.player.measured_secs();
-                Some((lufs, peak, secs))
-            })
+            .then(|| self.player.measurement())
             .flatten();
         if completed.is_empty() && active_reading.is_none() {
             return false;
@@ -527,14 +504,15 @@ impl Current {
                 changed = true;
             }
         }
-        if let Some((lufs, peak, secs)) = active_reading {
+        if let Some(m) = active_reading {
             if record_measurement_if_eligible(
                 cache,
                 &self.id,
-                lufs,
-                peak,
+                m.atmos,
+                m.integrated_lufs,
+                m.peak,
                 self.offset,
-                secs,
+                m.measured_secs,
                 self.duration,
                 finished,
                 self.has_sound_check,
@@ -579,13 +557,11 @@ impl Current {
                 self.offset = Duration::ZERO;
                 self.duration = next.duration;
                 self.downloaded = next.downloaded;
-                self.known_loudness = next.known_loudness;
                 self.has_sound_check = next.has_sound_check;
                 self.measurement_persisted = false;
             } else if let Some(active_id) = self.player.active_track_id() {
                 self.id = active_id;
                 self.offset = Duration::ZERO;
-                self.known_loudness = None;
                 self.has_sound_check = false;
                 self.measurement_persisted = false;
                 if let Some(dur) = self.player.active_duration() {
@@ -635,6 +611,7 @@ impl Opening {
             transition_seq,
             blend: None,
             sing_along_bypassed: false,
+            failure: None,
         }
     }
 }
@@ -666,6 +643,7 @@ impl PlaybackState {
             Self::Opening(o) => o.status(false, transition_seq),
             Self::Ended(o) => o.status(true, transition_seq),
             Self::Active(c) => {
+                let mut failure = None;
                 let state = if c.player.is_stopped() {
                     PlayerState::Loading
                 } else {
@@ -679,6 +657,9 @@ impl PlaybackState {
                                 return Err(Error::DownloadKey);
                             }
                             log::warn!("playback failed: {e}");
+                            let live = lock(&c.live);
+                            let download = live.download.as_ref().filter(|_| !c.downloaded);
+                            failure = Some(failure_of(download, e));
                             PlayerState::Error
                         }
                     }
@@ -708,6 +689,7 @@ impl PlaybackState {
                     transition_seq: seq,
                     blend,
                     sing_along_bypassed: c.player.sing_along_bypassed(),
+                    failure,
                 }
             }
         })
@@ -750,6 +732,18 @@ impl PlaybackState {
     }
 }
 
+/// Why the song that `download` was for stopped. The connection, if there was nothing left to play.
+fn failure_of(download: Option<&Canceller>, why: String) -> Failure {
+    match download {
+        Some(download) if !download.is_complete() && download.buffered() == 0 => {
+            Failure::Connection
+        }
+        // An upload is read without a download of its own. Its error names the network.
+        None if why.contains("network: ") => Failure::Connection,
+        _ => Failure::Other(why),
+    }
+}
+
 /// Upcoming tracks resolved ahead of time.
 #[derive(Default)]
 struct Prefetched {
@@ -758,6 +752,9 @@ struct Prefetched {
     generation: u64,
     /// The settings the newest prefetch was made with.
     request: PlaybackPref,
+    /// What `request` came down to for the output. The song playing may still have been opened
+    /// with other settings.
+    desired: PlaybackPref,
     tracks: HashMap<(String, PlaybackPref), StreamTrack>,
     /// The track the newest prefetch said plays next.
     next: Option<String>,
@@ -844,6 +841,8 @@ pub struct NativePlayback {
     account: Arc<Mutex<Option<Arc<Account>>>>,
     agent: lyra_stream::Agent,
     creds: Mutex<Credentials>,
+    /// The newest web token, for a [`Resolver`] that lives as long as the music goes on.
+    web_token: Arc<Mutex<Option<String>>>,
     store: Option<lyra_stream::downloads::Store>,
     offline_mode: Arc<AtomicBool>,
     state: Mutex<PlaybackState>,
@@ -879,6 +878,12 @@ pub(crate) struct OpenStamp {
 }
 
 impl NativePlayback {
+    /// Takes Apple's next web token. It belongs to no account, so songs already looked up stay.
+    pub fn renew_developer_token(&self, token: &str) {
+        lock(&self.creds).developer_token = token.to_owned();
+        *lock(&self.web_token) = Some(token.to_owned());
+    }
+
     fn is_superseded(&self, stamp: OpenStamp) -> bool {
         self.track_gen.load(Ordering::Acquire) != stamp.track
             || self.seek_gen.load(Ordering::Acquire) != stamp.seek
@@ -947,6 +952,7 @@ impl NativePlayback {
             account: Arc::new(Mutex::new(account)),
             agent: lyra_stream::agent(),
             creds: Mutex::default(),
+            web_token: Arc::default(),
             store,
             offline_mode: Arc::new(AtomicBool::new(offline_mode)),
             state: Mutex::new(PlaybackState::Idle),
@@ -982,6 +988,7 @@ impl NativePlayback {
         Resolver {
             agent: self.agent.clone(),
             creds: lock(&self.creds).clone(),
+            web_token: self.web_token.clone(),
             generation: lock(&self.recent).generation,
             recent: self.recent.clone(),
             account: self.account.clone(),
@@ -1005,14 +1012,14 @@ impl NativePlayback {
         }
     }
 
-    fn output_with_loudness(&self, known: Option<KnownLoudness>, start_offset: Duration) -> Output {
+    fn output_with_loudness(&self, loudness: Option<Loudness>, start_offset: Duration) -> Output {
         let s = lock(&self.settings);
         Output {
             target: s.device.clone(),
             volume: s.volume,
             equalizer: s.equalizer,
             loudness_norm: s.loudness_norm,
-            loudness_gain_db: known.map(|k| k.gain_db(s.loudness_norm.target_lufs)),
+            loudness,
             sing_along: s.sing_along,
             start_offset,
             ..Output::default()
@@ -1133,7 +1140,12 @@ impl NativePlayback {
                 return Err(e);
             }
         };
-        let known_loudness = resolve_known_loudness(&self.loudness_cache, id, sound_check);
+        let known_loudness = resolve_known_loudness(
+            &self.loudness_cache,
+            id,
+            decoder.format().is_atmos(),
+            sound_check,
+        );
         // Start only once every retired player is gone. New players retire only under the
         // state lock, so none can start retiring while this one starts.
         let (mut state, output) = loop {
@@ -1233,7 +1245,6 @@ impl NativePlayback {
             meta,
             live,
             downloaded,
-            known_loudness,
             has_sound_check,
             measurement_persisted: false,
             active_transitions: 0,
@@ -1279,7 +1290,7 @@ impl NativePlayback {
         {
             Ok(Some(fp)) => fp,
             Ok(None) => return None,
-            Err(_) if renditions.track.is_downloaded() => {
+            Err(Error::Unauthorized) if renditions.track.is_downloaded() => {
                 return Some(Err(stream_err(lyra_stream::Error::DownloadKey)));
             }
             Err(e) => return Some(Err(playback_open_error(e))),
@@ -1517,9 +1528,38 @@ impl NativePlayback {
             }
         };
         drop(state);
-        // The address may have expired since the song started.
-        let streamed = !renditions.track.is_downloaded() && !self.offline_mode();
-        let replay = streamed.then(|| self.resolver());
+        let gone = renditions.track.is_downloaded()
+            && self
+                .store
+                .as_ref()
+                .is_some_and(|store| !store.still_has(&id, &renditions.track));
+        let (renditions, replay) = if gone {
+            // The download was removed or replaced since the song started.
+            let superseded = || self.is_superseded(stamp);
+            match self.find(&id, renditions.desired, superseded, Resolver::lookup_pref) {
+                None => return Ok(()),
+                Some(Err(e)) => {
+                    let mut state = lock(&self.state);
+                    if !self.is_superseded(stamp) {
+                        self.retire(std::mem::replace(&mut *state, PlaybackState::Idle));
+                    }
+                    return Err(e);
+                }
+                Some(Ok((mut track, replay))) => {
+                    if track.is_library_file() {
+                        track.song.duration_ms = renditions.track.song.duration_ms;
+                    }
+                    let desired = renditions.desired;
+                    let want = track_want(&track, desired);
+                    let found = Renditions::new(desired, want, track);
+                    (found.for_request(renditions.request), replay)
+                }
+            }
+        } else {
+            // The address may have expired since the song started.
+            let streamed = !renditions.track.is_downloaded() && !self.offline_mode();
+            (renditions, streamed.then(|| self.resolver()))
+        };
         self.open(&id, meta, renditions, at, stamp, replay)
             .map(|_| ())
     }
@@ -1530,6 +1570,7 @@ impl NativePlayback {
 pub(crate) struct Resolver {
     pub(crate) agent: lyra_stream::Agent,
     creds: Credentials,
+    web_token: Arc<Mutex<Option<String>>>,
     pub(crate) account: Arc<Mutex<Option<Arc<Account>>>>,
     pub(crate) resolved: Arc<Mutex<Prefetched>>,
     recent: Arc<Mutex<Recent>>,
@@ -1541,13 +1582,21 @@ pub(crate) struct Resolver {
 }
 
 impl Resolver {
+    fn creds(&self) -> Credentials {
+        let mut creds = self.creds.clone();
+        if let Some(token) = lock(&self.web_token).clone() {
+            creds.developer_token = token;
+        }
+        creds
+    }
+
     /// Apple's analysis of a catalog song. Loads in the background, so ask again while it does.
     pub(crate) fn analysis(&self, id: &str) -> Lookup {
         let in_catalog = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
         if !in_catalog || self.offline_mode.load(Ordering::Acquire) {
             return Lookup::Missing;
         }
-        let (agent, creds) = (self.agent.clone(), self.creds.clone());
+        let (agent, creds) = (self.agent.clone(), self.creds());
         let (account, id_) = (self.account.clone(), id.to_owned());
         self.analyses
             .get_with_wake(id, Some(self.monitor_wake.clone()), move || {
@@ -1572,18 +1621,18 @@ impl Resolver {
         id: &str,
         pref: PlaybackPref,
     ) -> Result<Option<(StreamTrack, bool)>> {
-        if let Some(track) = downloads::pinned_track_in(self.store.as_ref(), id)? {
+        let offline = self.offline_mode.load(Ordering::Acquire);
+        if let Some(track) = downloads::pinned_track_in(self.store.as_ref(), id, offline)? {
             return Ok(Some((track, false)));
         }
-        if self.offline_mode.load(Ordering::Acquire) {
+        if offline {
             return Err(Error::Engine(downloads::OFFLINE_UNPINNED_MESSAGE.into()));
         }
         let key = (id.to_owned(), pref);
         let mut recent = self.recent()?;
-        if let Some(track) = lock(&self.resolved).tracks.remove(&key) {
-            if track.is_downloaded() {
-                return Ok(Some((track, false)));
-            }
+        let prefetched = lock(&self.resolved).tracks.remove(&key);
+        // A download found ahead of time that is not one any more was removed since.
+        if let Some(track) = prefetched.filter(|track| !track.is_downloaded()) {
             recent.insert(key, &track, SystemTime::now());
             return Ok(Some((track, true)));
         }
@@ -1621,7 +1670,7 @@ impl Resolver {
             self.recent()
                 .map_err(unauthorized)?
                 .remove(&(id.to_owned(), pref));
-            let (dev, user, _) = tokens(self.creds.clone(), &self.account).map_err(unauthorized)?;
+            let (dev, user, _) = tokens(self.creds(), &self.account).map_err(unauthorized)?;
             let url = lyra_stream::library::lookup_url(agent, &dev, &user, id)?;
             drop(self.recent().map_err(unauthorized)?);
             Ok(url)
@@ -1635,7 +1684,7 @@ impl Resolver {
         pref: PlaybackPref,
         abandoned: &AtomicBool,
     ) -> Result<StreamTrack> {
-        let (dev, mut_, storefront) = tokens(self.creds.clone(), &self.account)?;
+        let (dev, mut_, storefront) = tokens(self.creds(), &self.account)?;
         let wants = wants_for(pref);
         resolve_track_fallbacks(
             &self.agent,
@@ -2189,6 +2238,10 @@ impl NativePlayback {
             self.retire(old);
             stamp
         };
+        // The session may have failed to start, for example while another Lyra had it.
+        if let Some(account) = self.account_opt() {
+            account.restore();
+        }
         let superseded = || self.track_gen.load(Ordering::Acquire) != stamp.track;
         let desired = self.pref_for_output(pref, superseded);
         let (mut resolved, replay) = match self.find(&track.id, desired, superseded, lookup) {
@@ -2400,6 +2453,7 @@ impl NativePlayback {
             if cache.generation != claim {
                 return Ok(());
             }
+            cache.desired = pref;
             cache.next = ids.first().cloned();
             cache.next_meta = next_meta;
             cache
@@ -2425,7 +2479,11 @@ impl NativePlayback {
                 let stale = {
                     let st = lock(&c.bridge.state);
                     st.queued_id.as_ref().is_some_and(|qid| {
-                        next_id.as_ref() != Some(qid) || lock(&c.live).renditions.desired != pref
+                        next_id.as_ref() != Some(qid)
+                            || st
+                                .pending_live
+                                .back()
+                                .is_some_and(|queued| queued.renditions.desired != pref)
                     })
                 };
                 if stale {
@@ -2577,7 +2635,7 @@ impl Playback for NativePlayback {
         let account = self.account_opt();
         let wants = wants_for(pref);
         self.spawn_prefetch(claim, upcoming, pref, move |id, _| {
-            if let Some(track) = downloads::pinned_track_in(store.as_ref(), id)? {
+            if let Some(track) = downloads::pinned_track_in(store.as_ref(), id, offline)? {
                 return Ok(track);
             }
             if offline {
@@ -2647,6 +2705,8 @@ impl Playback for NativePlayback {
             return Ok(());
         }
         *current = creds.clone();
+        *lock(&self.web_token) =
+            (!creds.developer_token.is_empty()).then(|| creds.developer_token.clone());
         // Tracks resolved with other tokens or for another storefront must not come back.
         self.forget_resolved();
         Ok(())
@@ -2719,16 +2779,8 @@ impl Playback for NativePlayback {
         let state = lock(&self.state);
         lock(&self.settings).loudness_norm = settings;
         if let PlaybackState::Active(c) = &*state {
-            let gain_db = c
-                .known_loudness
-                .map(|known| known.gain_db(settings.target_lufs));
-            c.player.set_loudness_gain_db(gain_db);
             c.player
                 .set_loudness_norm(settings.enabled, settings.target_lufs);
-            let queued_gain = lock(&c.bridge.state)
-                .queued_known_loudness
-                .map(|known| known.gain_db(settings.target_lufs));
-            c.bridge.queue.update_queued_loudness_gain(queued_gain);
         }
         Ok(())
     }
@@ -3388,6 +3440,104 @@ mod tests {
     }
 
     #[test]
+    fn a_quality_switch_replaces_an_address_the_server_rejects() {
+        let pb = playback();
+        let at = |mut track: StreamTrack, url: &str| {
+            track.media.as_mut().unwrap().file_url = url.into();
+            track
+        };
+        let mut aac = at(resolved_track(), "https://cdn.test/aac");
+        aac.variant = Selected::Aac(AacVariant {
+            url: String::new(),
+            bitrate_kbps: 256,
+        });
+        let mut renditions = Renditions::new(
+            LOSSLESS_PREF,
+            LOSSLESS,
+            at(resolved_track(), "https://cdn.test/old"),
+        );
+        renditions.aac = Some(aac);
+        let ctx = Prebuffer {
+            resolver: pb.resolver(),
+            fairplay: None,
+            live: Arc::new(Mutex::new(Live {
+                want: Want::Aac,
+                quality: StreamQuality::default(),
+                renditions,
+                download: None,
+            })),
+            decoded: Decoder::open(fixture_m4a()).unwrap().handoff(),
+            cancels: Arc::default(),
+            remaining: Duration::ZERO,
+            offset: Duration::ZERO,
+            duration: Duration::ZERO,
+            current_meta: TrackMeta::default(),
+            settings: Arc::default(),
+            loudness_cache: Arc::default(),
+            loudness_saver: Arc::default(),
+            bridge: None,
+        };
+        let open = |track: &StreamTrack| match track.media.as_ref().unwrap().file_url.as_str() {
+            "https://cdn.test/new" => Ok(()),
+            _ => Err(lyra_stream::Error::Status(403)),
+        };
+        let found = Arc::new(AtomicU64::new(0));
+        let switch = |lookups: Arc<AtomicU64>| {
+            let lookup = move |_: &Resolver, _: &str, pref, _: &AtomicBool| {
+                assert_eq!(pref, LOSSLESS_PREF);
+                lookups.fetch_add(1, Ordering::SeqCst);
+                Ok(at(resolved_track(), "https://cdn.test/new"))
+            };
+            adapt::open_rendition(&ctx, true, lookup, open)
+        };
+        let (want, ..) = switch(found.clone()).expect("the stream opens again");
+        assert_eq!(want, LOSSLESS);
+        // Still AAC until the decoder takes the other one over.
+        assert_eq!(lock(&ctx.live).track().codec(), Some(Codec::Aac));
+        assert!(switch(found.clone()).is_some());
+        assert_eq!(found.load(Ordering::SeqCst), 1, "the new address was kept");
+    }
+
+    #[test]
+    fn a_failure_says_whether_the_song_did_not_arrive() {
+        let failure = |url: String| {
+            let mut track = file_track();
+            track.media.as_mut().unwrap().file_url = url;
+            let media = track.media.as_ref().unwrap();
+            let download = Download::start_media(lyra_stream::agent(), media, 0, 1 << 20).unwrap();
+            let handle = download.canceller();
+            let begun = Instant::now();
+            while !handle.is_failed() && !handle.is_complete() {
+                assert!(begun.elapsed() < Duration::from_secs(20));
+                thread::sleep(Duration::from_millis(20));
+            }
+            failure_of(Some(&handle), "decrypt".into())
+        };
+        assert_eq!(failure("https://127.0.0.1:9/".into()), Failure::Connection);
+        let song = format!("file://{}", fixture_m4a().display());
+        assert_eq!(failure(song), Failure::Other("decrypt".into()));
+        let upload = "file: network: request could not be completed";
+        assert_eq!(failure_of(None, upload.into()), Failure::Connection);
+    }
+
+    #[test]
+    fn playing_a_song_starts_a_session_that_failed_to_start_again() {
+        let (pb, dir) = signed_out_playback();
+        std::fs::write(dir.join("session-ready"), "1").unwrap();
+        let account = pb.account().unwrap();
+        account.restore();
+        wait_until("the failed start", || !account.status().restoring);
+        assert!(account.status().detail.contains("device-id is missing"));
+
+        // The next start gets further, and the user hears what it says.
+        std::fs::write(dir.join("device-id"), "wrong").unwrap();
+        let error = pb.play_resolving(&song(), HIGH_PREF, 0, ok_track);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("does not hold"), "{error}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_expired_address_is_replaced_before_the_stream_opens() {
         let mut old = resolved_track();
         old.media.as_mut().unwrap().file_url = "https://cdn.test/a?exp=1000".into();
@@ -3557,15 +3707,16 @@ mod tests {
     #[test]
     fn prebuffer_waits_for_resolution_and_rearms_on_queue_change() {
         let mut cache = Prefetched {
+            desired: HIGH_PREF,
             next: Some("a".into()),
             ..Default::default()
         };
-        let next = |c: &Prefetched, g| prebuffer::next_to_buffer(c, HIGH_PREF, g);
+        let next = prebuffer::next_to_buffer;
         assert!(next(&cache, None).is_none());
         cache
             .tracks
             .insert(("a".into(), HIGH_PREF), resolved_track());
-        let (generation, id, _) = next(&cache, None).unwrap();
+        let (generation, id, ..) = next(&cache, None).unwrap();
         assert_eq!(id, "a");
         assert!(next(&cache, Some(generation)).is_none());
         cache.generation += 1;
@@ -3592,6 +3743,7 @@ mod tests {
         let mut decoder = Decoder::open(fixture_m4a()).unwrap();
         let resolver = playback().resolver();
         *lock(&resolver.resolved) = Prefetched {
+            desired: HIGH_PREF,
             next: Some(next.song.id.clone()),
             tracks: [((next.song.id.clone(), HIGH_PREF), next)].into(),
             ..Default::default()
@@ -3627,6 +3779,39 @@ mod tests {
         assert_eq!(&bytes[4..], b"ftyp");
         task.prepare_next(&mut attempted);
         assert!(lock(&task.resolver.resolved).head.is_none());
+    }
+
+    #[test]
+    fn a_quality_change_while_paused_still_prepares_the_next_song() {
+        let pb = playback();
+        let mut decoder = Decoder::open(fixture_m4a()).unwrap();
+        // The song playing was opened in AAC and stays so while it is paused.
+        let task = Prebuffer {
+            resolver: pb.resolver(),
+            fairplay: None,
+            live: Arc::new(Mutex::new(Live {
+                want: Want::Aac,
+                quality: StreamQuality::default(),
+                renditions: Renditions::new(HIGH_PREF, Want::Aac, resolved_track()),
+                download: None,
+            })),
+            decoded: decoder.handoff(),
+            cancels: Arc::default(),
+            remaining: Duration::from_millis(1),
+            offset: Duration::ZERO,
+            duration: Duration::from_millis(1),
+            current_meta: TrackMeta::default(),
+            settings: Arc::default(),
+            loudness_cache: Arc::default(),
+            loudness_saver: Arc::default(),
+            bridge: None,
+        };
+        decoder.next_block().unwrap().unwrap();
+        pb.prefetch_with(&queue(&["1"]), HIRES_PREF, |_, _| Ok(file_track()))
+            .unwrap();
+        wait_until("the next song", || !cached(&pb).is_empty());
+        task.prepare_next(&mut None);
+        assert!(prebuffer::take_head(&pb.resolved, "1", HIRES_PREF).is_some());
     }
 
     #[test]
@@ -4165,8 +4350,11 @@ mod tests {
             gain_db: -4.0, // implies -12.0 LUFS relative to -16 LUFS
             peak: Some(0.95),
         };
-        assert_eq!(resolve_known_loudness(&pb.loudness_cache, "t1", None), None);
-        let from_sc = resolve_known_loudness(&pb.loudness_cache, "t1", Some(sc))
+        assert_eq!(
+            resolve_known_loudness(&pb.loudness_cache, "t1", false, None),
+            None
+        );
+        let from_sc = resolve_known_loudness(&pb.loudness_cache, "t1", false, Some(sc))
             .expect("uses iTunNORM when uncached");
         assert!((from_sc.integrated_lufs - (-12.0)).abs() < 1e-4);
         // At target -14 LUFS, a -12 LUFS track wants -2 dB.
@@ -4174,10 +4362,36 @@ mod tests {
 
         // Recording a cached measurement overrides iTunNORM on subsequent plays.
         lock(&pb.loudness_cache).record("t1", -10.0, 0.99);
-        let from_cache = resolve_known_loudness(&pb.loudness_cache, "t1", Some(sc))
+        let from_cache = resolve_known_loudness(&pb.loudness_cache, "t1", false, Some(sc))
             .expect("uses cached LUFS over iTunNORM");
         assert!((from_cache.integrated_lufs - (-10.0)).abs() < 1e-4);
         assert!((from_cache.gain_db(-16.0) - (-6.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn sound_check_keeps_the_levels_of_the_atmos_and_the_stereo_mix_apart() {
+        let cache = Mutex::new(LoudnessCache::in_memory());
+        let atmos = lyra_audio::CompletedMeasurement {
+            track_id: "1".into(),
+            integrated_lufs: -18.0,
+            peak: 0.5,
+            measured_secs: 200.0,
+            atmos: true,
+            start_offset: Duration::ZERO,
+            duration: Some(Duration::from_secs(200)),
+        };
+        assert!(record_completed_if_eligible(&cache, &atmos, true));
+        // Apple says the stereo master is 8 dB too loud.
+        let apple = Some(SoundCheck {
+            gain_db: -8.0,
+            peak: Some(0.99),
+        });
+        let gain = |atmos| {
+            let known = resolve_known_loudness(&cache, "1", atmos, apple).unwrap();
+            known.gain_db(-16.0)
+        };
+        assert!((gain(false) + 8.0).abs() < 0.01, "{}", gain(false));
+        assert!((gain(true) - 2.0).abs() < 0.01, "{}", gain(true));
     }
 
     #[test]
@@ -4189,6 +4403,7 @@ mod tests {
         assert!(!record_measurement_if_eligible(
             &cache,
             "seeked-outro",
+            false,
             -31.0,
             0.12,
             Duration::from_secs(160),
@@ -4203,6 +4418,7 @@ mod tests {
         assert!(!record_measurement_if_eligible(
             &cache,
             "short-skip",
+            false,
             -22.0,
             0.4,
             Duration::ZERO,
@@ -4217,6 +4433,7 @@ mod tests {
         assert!(!record_measurement_if_eligible(
             &cache,
             "has-sc",
+            false,
             -18.0,
             0.7,
             Duration::ZERO,
@@ -4231,6 +4448,7 @@ mod tests {
         assert!(record_measurement_if_eligible(
             &cache,
             "full-play",
+            false,
             -14.2,
             0.95,
             Duration::from_millis(1_500),
@@ -4247,6 +4465,7 @@ mod tests {
             integrated_lufs: -29.0,
             peak: 0.15,
             measured_secs: 15.0,
+            atmos: false,
             start_offset: Duration::from_secs(165),
             duration: Some(dur),
         };
@@ -4263,6 +4482,7 @@ mod tests {
             integrated_lufs: -13.5,
             peak: 0.97,
             measured_secs: 179.0,
+            atmos: false,
             start_offset: Duration::ZERO,
             duration: Some(dur),
         };

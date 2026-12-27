@@ -1,9 +1,10 @@
 use crate::{
-    Error, Result,
+    Error, Loudness, Result,
     eac3::{ChannelLayout, Eac3Decoder},
 };
 use std::{
     fs::File,
+    io::{Seek, SeekFrom},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -18,7 +19,7 @@ use symphonia::core::{
     },
     errors::{Error as SymphoniaError, SeekErrorKind},
     formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
-    io::{MediaSource, MediaSourceStream},
+    io::{MediaSource, MediaSourceStream, SeekBuffered},
     packet::Packet,
     units::{Duration, Time, TimeBase, Timestamp},
 };
@@ -29,6 +30,13 @@ pub struct Format {
     pub codec: &'static str,
     pub rate: u32,
     pub channels: u8,
+}
+
+impl Format {
+    /// Dolby Atmos is a mix of its own, at its own level.
+    pub fn is_atmos(&self) -> bool {
+        self.codec == "atmos"
+    }
 }
 
 /// Compressed packets from outside a container file, e.g. a decrypted Apple Music stream.
@@ -89,12 +97,16 @@ pub struct Decoder {
     discard: Option<u64>,
     /// Frames to drop on top of the source's own, once it is asked (a handoff's overlap).
     skip: u64,
+    /// Frames until the end of the song. A file can have the encoder's padding after it.
+    left: u64,
     /// Frames output at the current rate.
     frames: u64,
     /// Audio output before the current rate began.
     base: Elapsed,
     handoff: Option<Handoff>,
     damage: FileDamage,
+    /// Set when it takes over in the middle of a song (see [`Self::with_loudness`]).
+    pub(crate) loudness: Option<Loudness>,
 }
 
 /// One block of decoded audio.
@@ -104,6 +116,9 @@ pub struct Block<'a> {
     pub rate: u32,
     /// Number of interleaved channels per frame (2 for stereo, 6 for 5.1, 8 for 7.1).
     pub channels: u8,
+    /// Whether they come from the song's Dolby Atmos mix.
+    pub atmos: bool,
+    pub(crate) loudness: Option<Loudness>,
     /// Interleaved full-scale signed 32-bit PCM.
     pub samples: &'a [i32],
 }
@@ -179,7 +194,15 @@ impl Decoder {
         start: Elapsed,
         remote: bool,
     ) -> Result<Self> {
-        let input = MediaSourceStream::new(source, Default::default());
+        let mut input = MediaSourceStream::new(source, Default::default());
+        // An AAC file starts and ends with silence from its encoder, and Symphonia plays that.
+        let song = match lyra_stream::fmp4::read_info(&mut input) {
+            Ok(info) if &info.codec == b"mp4a" => info.song_frames(),
+            _ => 0..u64::MAX,
+        };
+        if input.seek_buffered(0) != 0 {
+            input.seek(SeekFrom::Start(0))?;
+        }
         let mut reader = symphonia::default::get_probe().probe(
             &Hint::new(),
             input,
@@ -198,11 +221,16 @@ impl Decoder {
             symphonia::default::get_codecs().make_audio_decoder(params, &Default::default())?;
         let track = audio.id;
         let time_base = audio.time_base;
-        let mut early = Elapsed::ZERO;
+        let rate = decoder.codec_params().sample_rate.unwrap_or_default();
+        let mut skip = song.start;
+        let mut left = song.end - song.start;
         if !start.is_zero() {
-            let time = i64::try_from(start.as_secs())
+            // A nanosecond more, as the time of a frame is rounded down.
+            let before = crate::frames_time(song.start, rate);
+            let at = start + before + Elapsed::from_nanos(u64::from(song.start != 0));
+            let time = i64::try_from(at.as_secs())
                 .ok()
-                .and_then(|secs| Time::try_new(secs, start.subsec_nanos()))
+                .and_then(|secs| Time::try_new(secs, at.subsec_nanos()))
                 .ok_or(Error::Source("invalid start position"))?;
             let target = || SeekTo::Time {
                 time,
@@ -220,12 +248,21 @@ impl Decoder {
             } else {
                 reader.seek(SeekMode::Accurate, target())
             }?;
+            let frames = |units: i64| {
+                time_base
+                    .and_then(|base| base.calc_time(Timestamp::new(units.max(0))))
+                    .and_then(|time| Elapsed::try_from_secs_f64(time.as_secs_f64()).ok())
+                    .map_or(0, |time| time_to_frames(time, rate))
+            };
             // A seek lands on the packet before `start`.
-            let units = seeked.required_ts.get() - seeked.actual_ts.get();
-            early = time_base
-                .and_then(|base| base.calc_time(Timestamp::new(units.max(0))))
-                .and_then(|time| Elapsed::try_from_secs_f64(time.as_secs_f64()).ok())
-                .unwrap_or_default();
+            skip = frames(seeked.required_ts.get() - seeked.actual_ts.get());
+            if song.end != u64::MAX {
+                // The very end still has a frame, as an empty track is an error.
+                left = song
+                    .end
+                    .saturating_sub(frames(seeked.required_ts.get()))
+                    .max(1);
+            }
         }
         let mut decoder = Self::new(
             Packets::File {
@@ -235,7 +272,8 @@ impl Decoder {
             },
             decoder,
         )?;
-        decoder.skip = time_to_frames(early, decoder.format.rate);
+        decoder.skip = skip;
+        decoder.left = left;
         Ok(decoder)
     }
 
@@ -295,10 +333,12 @@ impl Decoder {
             samples: Vec::new(),
             discard: None,
             skip: 0,
+            left: u64::MAX,
             frames: 0,
             base: Elapsed::ZERO,
             handoff: None,
             damage: FileDamage::default(),
+            loudness: None,
         })
     }
 
@@ -322,11 +362,18 @@ impl Decoder {
             samples: Vec::new(),
             discard: None,
             skip: 0,
+            left: u64::MAX,
             frames: 0,
             base: Elapsed::ZERO,
             handoff: None,
             damage: FileDamage::default(),
+            loudness: None,
         })
+    }
+
+    /// Says how loud this mix of the song is, before it is offered to a [`Handoff`].
+    pub fn with_loudness(self, loudness: Option<Loudness>) -> Self {
+        Self { loudness, ..self }
     }
 
     /// The format of the source playing now (see [`Handoff`]).
@@ -394,7 +441,9 @@ impl Decoder {
         self.packets = next.packets;
         self.decoder = next.decoder;
         self.damage = next.damage;
+        self.loudness = next.loudness;
         self.discard = None;
+        self.left = next.left;
         handoff.0.switches.fetch_add(1, Ordering::AcqRel);
         log::info!(
             "lyra-audio: switched source to {} at {:.1} s",
@@ -416,6 +465,10 @@ impl Decoder {
     pub fn next_pcm(&mut self) -> Result<Option<Block<'_>>> {
         loop {
             self.take_handoff();
+            if self.left == 0 {
+                self.damage.check_eof()?;
+                return Ok(None);
+            }
             let packet = match self.packets.next() {
                 Ok(Some(packet)) => Some(packet),
                 Ok(None) => None,
@@ -511,7 +564,9 @@ impl Decoder {
             if frames == drop {
                 continue;
             }
-            self.frames += (frames - drop) as u64;
+            let end = drop + (frames - drop).min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            self.left -= (end - drop) as u64;
+            self.frames += (end - drop) as u64;
             if let Some(handoff) = &self.handoff {
                 let nanos = u64::try_from(self.decoded().as_nanos()).unwrap_or(u64::MAX);
                 handoff.0.decoded.store(nanos, Ordering::Release);
@@ -519,7 +574,9 @@ impl Decoder {
             return Ok(Some(Block {
                 rate: self.format.rate,
                 channels: self.format.channels,
-                samples: &self.samples[drop * channels..],
+                atmos: self.format.is_atmos(),
+                loudness: self.loudness,
+                samples: &self.samples[drop * channels..end * channels],
             }));
         }
     }

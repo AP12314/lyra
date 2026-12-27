@@ -171,6 +171,11 @@ impl Track {
     pub fn playable(&self) -> bool {
         self.availability == Availability::Available
     }
+
+    /// Whether Lyra can play it. It has no player for music videos.
+    pub fn is_playable_song(&self) -> bool {
+        self.playable() && !self.is_music_video
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -425,6 +430,13 @@ pub struct AutoplayContainer {
     /// Apple's resource type, such as `albums` or `library-playlists`. `None` for a song played
     /// on its own, where `id` is the song.
     pub kind: Option<&'static str>,
+}
+
+impl Artist {
+    /// Whether this is the catalog artist `id`. A library artist has an id of its own.
+    pub fn is_catalog(&self, id: &str) -> bool {
+        self.id == id || self.catalog_id.as_deref() == Some(id)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -1047,6 +1059,16 @@ pub struct PlayerStatus {
     /// True when Sing-Along vocal reduction is enabled by the user but bypassed by the audio
     /// engine for the active track (e.g. mono or unsupported channel layout).
     pub sing_along_bypassed: bool,
+    /// Why the song stopped, with [`PlayerState::Error`].
+    pub failure: Option<Failure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The song did not arrive any further.
+    Connection,
+    /// Anything else, as a text for the user.
+    Other(String),
 }
 
 /// FairPlay/lossless readiness, from the native playback stack's DRM status.

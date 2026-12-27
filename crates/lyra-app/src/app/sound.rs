@@ -1,5 +1,8 @@
 //! Audio quality, output device picker, equalizer, and Song "Get Info" sheet.
 
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
 use lyra_core::{
     DEFAULT_VOCAL_LEVEL, EqualizerPreset, LoudnessSettings, QualityPref, SingAlongSettings,
     SpatialMode, Track, TransitionMode,
@@ -15,6 +18,9 @@ pub struct TrackInfoSheet {
     pub album_tracks: Option<usize>,
     pub album_copyright: Option<String>,
 }
+
+/// Held while the output changes: one change at a time.
+static SWITCHING: Mutex<()> = Mutex::new(());
 
 fn is_legacy_alsa_virtual_id(id: &str) -> bool {
     let lc = id.trim().to_ascii_lowercase();
@@ -36,11 +42,7 @@ impl Lyra {
         self.pref = q;
         self.save_soon();
         self.prefetch();
-        // Reopen the session at the same spot in the new quality.
-        if self.now.is_some() && self.is_playing() {
-            let pos = self.progress.position_ms(self.clock) as u64;
-            self.open_current_at(pos);
-        }
+        self.reopen_for_new_sound();
     }
 
     pub fn toggle_dolby_atmos(&mut self) {
@@ -56,10 +58,19 @@ impl Lyra {
     fn apply_dolby_atmos(&mut self) {
         self.save_soon();
         self.prefetch();
-        // Reopen the session at the same spot so Dolby Atmos applies right away.
-        if self.now.is_some() && self.is_playing() {
+        self.reopen_for_new_sound();
+    }
+
+    /// Opens the song at the same spot in the quality chosen now. A paused one waits for Play.
+    fn reopen_for_new_sound(&mut self) {
+        if self.now.is_none() {
+            return;
+        }
+        if self.is_playing() {
             let pos = self.progress.position_ms(self.clock) as u64;
             self.open_current_at(pos);
+        } else {
+            self.old_sound = Some(self.play_seq);
         }
     }
 
@@ -70,10 +81,8 @@ impl Lyra {
         self.spatial_audio = mode;
         self.save_soon();
         self.prefetch();
-        // Reopen the session at the same spot so binaural HRTF applies right away.
-        if self.dolby_atmos && self.now.is_some() && self.is_playing() {
-            let pos = self.progress.position_ms(self.clock) as u64;
-            self.open_current_at(pos);
+        if self.dolby_atmos {
+            self.reopen_for_new_sound();
         }
     }
 
@@ -94,6 +103,7 @@ impl Lyra {
         let loudness_norm = self.loudness_norm;
         let sing_along = self.sing_along;
         self.choose_volume();
+        let choice = Arc::clone(&self.output_choice);
         self.spawn(
             "restore audio",
             move |be| {
@@ -102,7 +112,11 @@ impl Lyra {
                 let _ = be.playback.set_loudness_norm(loudness_norm);
                 let _ = be.playback.set_sing_along(sing_along);
                 if let Some(id) = dev.as_deref() {
-                    let _ = be.playback.set_output_device(id);
+                    let _one = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+                    // Not once the user has chosen another.
+                    if choice.load(Ordering::Acquire) == 0 {
+                        let _ = be.playback.set_output_device(id);
+                    }
                 }
                 if eq.enabled {
                     let _ = be.playback.set_equalizer(&eq);
@@ -352,17 +366,42 @@ impl Lyra {
         }
         self.save_soon();
         let play = self.play_seq;
+        let latest = Arc::clone(&self.output_choice);
+        let choice = latest.fetch_add(1, Ordering::AcqRel) + 1;
+        self.switching_output = Some(play);
+        let lost = Arc::clone(&self.output_lost);
         self.spawn(
             "set output device",
             move |be| {
+                // Only to the output chosen last.
+                let _one = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+                if latest.load(Ordering::Acquire) != choice {
+                    return None;
+                }
                 let res = be.playback.set_output_device(&device_id);
+                if res.is_err() {
+                    // Moving the song reopens it, so it stopped. The next switch only sees that
+                    // nothing plays.
+                    lost.store(play, Ordering::Release);
+                }
                 let list = be.playback.output_devices().ok();
-                (res, list)
+                Some((res, list))
             },
-            move |s, (res, list)| {
+            move |s, switched| {
+                let Some((res, list)) = switched else {
+                    return false;
+                };
+                if s.output_choice.load(Ordering::Acquire) != choice {
+                    return false;
+                }
+                s.switching_output = None;
+                let lost = s.output_lost.swap(0, Ordering::AcqRel) == s.play_seq;
                 match res {
                     Ok(()) => {
                         s.output_error = None;
+                        if lost && s.now.is_some() {
+                            s.reopen_lost_song();
+                        }
                         if let Some(devices) = list {
                             s.output_devices = Load::Ready(devices);
                         }
@@ -380,6 +419,17 @@ impl Lyra {
                 true
             },
         );
+    }
+
+    /// Starts the song again that an earlier output switch stopped.
+    fn reopen_lost_song(&mut self) {
+        if self.is_playing() {
+            let pos = self.progress.position_ms(self.clock).max(0.0);
+            self.open_current_at(pos as u64);
+        } else {
+            // A paused song stays silent. Play opens it again, not a stream that is gone.
+            self.fail_playback(None);
+        }
     }
 
     pub fn open_equalizer(&mut self) {
@@ -476,13 +526,13 @@ impl Lyra {
         self.want_art(track.artwork.as_ref(), crate::art::SMALL);
 
         let needs_enrich = !self.offline_mode
-            && !track.id.is_empty()
+            && super::is_catalog_song_id(&track.id)
             && (track.composer.is_none()
                 || track.isrc.is_none()
                 || track.genre.is_none()
                 || track.release_date.is_none()
-                || (super::is_catalog_song_id(&track.id)
-                    && (track.artist_id.is_none() || track.album_id.is_none())));
+                || track.artist_id.is_none()
+                || track.album_id.is_none());
         let id = track.id.clone();
         self.info_sheet = Some(TrackInfoSheet {
             track,
@@ -535,6 +585,22 @@ mod tests {
     use super::*;
     use crate::app::Saved;
     use crate::backend::Backend;
+
+    #[test]
+    fn a_quality_chosen_while_paused_applies_when_the_song_goes_on() {
+        let mut s = Lyra::new(Backend::mock(), Saved::default());
+        s.sync = true;
+        s.play_album("album-0", crate::queue::Start::Play);
+        let play = s.play_seq;
+        s.toggle_play();
+        s.set_quality(QualityPref::High);
+        assert_eq!(s.play_seq, play, "a paused song stays silent");
+        s.toggle_play();
+        assert_eq!(s.play_seq, play + 1);
+        s.toggle_play();
+        s.toggle_play();
+        assert_eq!(s.play_seq, play + 1, "only once");
+    }
 
     #[test]
     fn sound_settings_persist_and_drive_mock_playback() {

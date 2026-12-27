@@ -64,7 +64,8 @@ curl -fsSL https://raw.githubusercontent.com/vekhyat/lyra/main/install.sh | bash
 
 #### AppImage
 
-The AppImage needs no terminal.
+The AppImage needs no terminal. To use the terminal player from it, add `tui`:
+`./Lyra-<version>-x86_64.AppImage tui`.
 
 1. Download `Lyra-<version>-x86_64.AppImage` from the
    [latest release](https://github.com/vekhyat/lyra/releases/latest) page.
@@ -202,6 +203,7 @@ See [Offline playback](OFFLINE_PLAYBACK.md) for details.
 | Play or pause · Mute | `Space` · `M` |
 | Full-screen Now Playing · Lyrics | `F` · `L` |
 | Search · Open the current album | `/` or `Ctrl+F` · `Ctrl+L` |
+| Refresh, for example after a change on your phone | `Ctrl+R` |
 | Seek 10 seconds · Skip tracks | `←` / `→` · `Ctrl+←` / `Ctrl+→` |
 | Change volume · Navigate pages | `↑` / `↓` · Mouse Back / Forward |
 
