@@ -982,16 +982,33 @@ impl Lyra {
         );
     }
 
+    /// The MiniPlayer is there to be seen while another window is in use.
+    fn watched(&self) -> bool {
+        self.window_focused || self.mini.active
+    }
+
+    /// How soon moving lyrics are drawn again. Behind another window, 30 times a second will do.
+    pub(super) fn frame_gap(&self) -> Duration {
+        Duration::from_millis(if self.watched() { 0 } else { 34 })
+    }
+
     /// The moving light is behind everything else in the window.
     fn light_on_screen(&self) -> bool {
-        self.fullscreen
-            || self.mini.active
-                && self.mini.style == MiniStyle::Square
-                && self.mini.panel != Panel::None
+        self.watched()
+            && (self.fullscreen
+                || self.mini.active
+                    && self.mini.style == MiniStyle::Square
+                    && self.mini.panel != Panel::None)
     }
 
     /// Periodic drift checks, plus an immediate status check on output drain.
     pub fn tick(&mut self, t: f64, tx: &mut Tx) -> bool {
+        // Lyrics that have moved ask for a frame of their own, so the clock has to stand still too.
+        let t = if self.watched() {
+            t
+        } else {
+            (t * 30.0).floor() / 30.0
+        };
         self.clock = t;
         let mut changed = self.follow_current_row(tx);
         changed |= self.retry_recommendations(tx);
@@ -1071,7 +1088,7 @@ impl Lyra {
                     .chain(self.playing_wake(t, interval))
                     .min()
                     .unwrap_or(Duration::from_secs(1));
-                tx.wake_after(wake);
+                tx.wake_after(wake.max(self.frame_gap()));
             }
         }
         changed

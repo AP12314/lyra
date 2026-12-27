@@ -139,6 +139,8 @@ pub struct Saved {
     pub spatial_audio: SpatialMode,
     pub sidebar_open: bool,
     pub media_cache_gib: u32,
+    /// The most pixels a side a moving cover may have; 0 turns them off.
+    pub motion_cover: u32,
     /// Play exclusively from pinned downloads, skip network requests, and preserve FairPlay keys.
     pub offline_mode: bool,
     pub reduce_motion: bool,
@@ -222,6 +224,7 @@ impl Default for Saved {
             spatial_audio: SpatialMode::Auto,
             sidebar_open: true,
             media_cache_gib: 2,
+            motion_cover: 1080,
             offline_mode: false,
             reduce_motion: false,
             reduce_transparency: false,
@@ -281,6 +284,7 @@ impl Lyra {
             spatial_audio: self.spatial_audio,
             sidebar_open: self.sidebar_open,
             media_cache_gib: self.media_cache_gib,
+            motion_cover: self.motion_cover,
             offline_mode: self.offline_mode,
             reduce_motion: self.reduce_motion,
             reduce_transparency: self.reduce_transparency,
@@ -406,6 +410,7 @@ pub fn saved_from_value(value: &serde_json::Value) -> Saved {
         spatial_audio: field!(spatial_audio),
         sidebar_open: field!(sidebar_open),
         media_cache_gib: field!(media_cache_gib).min(10),
+        motion_cover: field!(motion_cover),
         offline_mode: field!(offline_mode),
         reduce_motion: field!(reduce_motion),
         reduce_transparency: field!(reduce_transparency),
@@ -498,6 +503,15 @@ mod tests {
             ..Saved::default()
         };
         assert!(saved_from_value(&serde_json::to_value(saved).unwrap()).discord_presence);
+    }
+
+    #[test]
+    fn moving_covers_remember_their_resolution() {
+        assert_eq!(saved_from_value(&serde_json::json!({})).motion_cover, 1080);
+        let mut app = Lyra::new(crate::backend::Backend::mock(), Saved::default());
+        app.set_motion_cover(2160);
+        let kept = serde_json::to_value(app.snapshot_saved()).unwrap();
+        assert_eq!(saved_from_value(&kept).motion_cover, 2160);
     }
 
     #[test]

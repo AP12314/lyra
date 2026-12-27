@@ -78,7 +78,7 @@ impl Lyra {
             changed = true;
         }
         if !self.lyric_moves.is_empty() {
-            tx.wake_after(Duration::ZERO);
+            tx.wake_after(self.frame_gap());
         }
         changed
     }

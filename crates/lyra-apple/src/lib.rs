@@ -1693,6 +1693,20 @@ impl Catalog for AppleMusic {
         Ok(out)
     }
 
+    fn motion_cover(&self, song_id: &str) -> lyra_core::Result<Option<String>> {
+        let sf = self.storefront()?;
+        let id = path_id(song_id)?;
+        let albums = self.get_catalog(
+            &format!("/v1/catalog/{sf}/songs/{id}/albums"),
+            &[("extend", "editorialVideo")],
+        )?;
+        let films = &albums["data"][0]["attributes"]["editorialVideo"];
+        Ok(["motionDetailSquare", "motionSquareVideo1x1"]
+            .iter()
+            .find_map(|kind| films[*kind]["video"].as_str())
+            .map(str::to_owned))
+    }
+
     fn lyrics(&self, track_id: &str) -> lyra_core::Result<Lyrics> {
         if lyra_core::is_library_song_id(track_id) {
             return Err(lyra_core::Error::NotFound);

@@ -240,6 +240,9 @@ pub struct Lyra {
     startup: startup::Snapshots,
     pub downloads: downloads::State,
     pub media_cache_gib: u32,
+    /// The most pixels a side a moving cover may have; 0 turns them off.
+    pub motion_cover: u32,
+    pub films: crate::motion::Films,
     pub offline_mode: bool,
     pub clock: f64,
 
@@ -648,6 +651,8 @@ impl Lyra {
             dirty: false,
             downloads: downloads::State::default(),
             media_cache_gib: saved.media_cache_gib,
+            motion_cover: saved.motion_cover,
+            films: Default::default(),
             offline_mode: saved.offline_mode,
             clock: 0.0,
             page: saved.page.clone(),

@@ -2,7 +2,7 @@
 //! inspector for lyrics and the queue, and full-screen Now Playing with an artwork-driven blur.
 
 use std::borrow::Cow;
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::PI;
 
 use lyra_core::{StreamQuality, Track};
 use rune::{Color, Cursor, El, Icon, Phase, Shadow, Transition, col, el, memo, row, text};
@@ -2040,9 +2040,12 @@ const FS_COVER_SOLID: f32 = 0.82;
 
 /// The cover over its half of the window, melting into its own colours on the right.
 fn fs_cover(s: &Lyra, w: f32, h: f32, t: Theme) -> El {
-    automix::cover(s, w, h, 0.0, false, t)
-        .key("fs-art")
+    // A mask would repaint the whole window for each picture of a moving cover.
+    el().key("fs-art")
         .absolute(0.0, 0.0)
+        .size(w, h)
+        .clip_fade_x_edges(0.0, w * (1.0 - FS_COVER_SOLID))
+        .child(automix::cover(s, w, h, 0.0, false, t))
         .child(pin_fill(el().key("fs-art-shade")).linear_gradient(
             PI,
             [
@@ -2050,18 +2053,6 @@ fn fs_cover(s: &Lyra, w: f32, h: f32, t: Theme) -> El {
                 (0.2, Color::BLACK.alpha(0.0)),
             ],
         ))
-        .mask_linear(
-            FRAC_PI_2,
-            [
-                (0.0, 1.0),
-                (FS_COVER_SOLID, 1.0),
-                (0.87, 0.84),
-                (0.92, 0.5),
-                (0.965, 0.16),
-                (1.0, 0.0),
-            ],
-        )
-        .cache()
 }
 
 fn fs_meta(s: &Lyra, tr: &Track, compact: bool, t: Theme) -> El {
@@ -2334,23 +2325,24 @@ fn fs_card(s: &Lyra, tr: &Track, half: f32, t: Theme) -> El {
             s.quality.as_ref().map(|q| fs_quality(s, q)),
             theme::TINY,
         )));
-    glass(
-        col()
-            .key("fs-left")
-            .pin(Some((half - w) / 2.0), None, None, Some(FS_PAD))
-            .w(w)
-            .h(if open { FS_CARD_OPEN_H } else { FS_CARD_H })
-            .px(16.0)
-            .clip_rounded(FS_CARD_R)
-            .motion(theme::GLIDE)
-            .on_hover_change(|s: &mut Lyra, on, _: &mut rune::Tx| s.fs_card_open = on)
-            .on_focus_within_change(|s: &mut Lyra, on, _: &mut rune::Tx| s.fs_card_open = on)
-            .child(song)
-            .child(controls),
-        FS_CARD_R,
-        Tint::Button,
-        g,
-    )
+    let card = col()
+        .key("fs-left")
+        .pin(Some((half - w) / 2.0), None, None, Some(FS_PAD))
+        .w(w)
+        .h(if open { FS_CARD_OPEN_H } else { FS_CARD_H })
+        .px(16.0)
+        .clip_rounded(FS_CARD_R)
+        .motion(theme::GLIDE)
+        .on_hover_change(|s: &mut Lyra, on, _: &mut rune::Tx| s.fs_card_open = on)
+        .on_focus_within_change(|s: &mut Lyra, on, _: &mut rune::Tx| s.fs_card_open = on)
+        .child(song)
+        .child(controls);
+    // Blurring a moving cover would repaint the whole window for each of its pictures.
+    if s.films.of(tr).is_some() {
+        card.gloss(FS_CARD_R, g.glass.button, g)
+    } else {
+        glass(card, FS_CARD_R, Tint::Button, g)
+    }
 }
 
 const FS_CARD_R: f32 = 22.0;
@@ -2424,7 +2416,7 @@ fn fs_top_bar(s: &Lyra, chrome_lead: f32, chrome_trail: f32, wide: bool, t: Them
             .pr((chrome_trail + 12.0).max(22.0))
             .center_y()
             .window_drag()
-            .child(glass(
+            .child(
                 el().key("fs-close")
                     .size(34.0, 34.0)
                     .center()
@@ -2435,11 +2427,9 @@ fn fs_top_bar(s: &Lyra, chrome_lead: f32, chrome_trail: f32, wide: bool, t: Them
                     .label("Close Now Playing")
                     .focusable(true)
                     .on_press(|s: &mut Lyra| s.fullscreen = false)
-                    .child(ic(&icons::CHEVRON_DOWN, 18.0, Color::WHITE)),
-                17.0,
-                Tint::Button,
-                g,
-            ))
+                    .child(ic(&icons::CHEVRON_DOWN, 18.0, Color::WHITE))
+                    .gloss(17.0, g.glass.button, g),
+            )
             .child(el().grow(1.0))
             .child(
                 // Tabs last, so the options button can come and go without moving them.

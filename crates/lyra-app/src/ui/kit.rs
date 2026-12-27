@@ -976,9 +976,45 @@ pub fn crossfade_artwork_surface(
                 Curve::tween(0.30, Easing::EASE_IN_OUT),
             )
     });
+    // Small ones and the MiniPlayer stay still, as in Cider.
+    let film = (s.now.as_ref())
+        .filter(|_| w >= 160.0 && !s.mini.active)
+        .and_then(|song| motion_cover(s, art, &song.id, radius, t));
     artwork_surface(s, art, w, h, radius, false, t)
         .child_opt(cover)
+        .child_opt(film)
         .child_opt(bordered.then(|| artwork_border(radius, t).key("rim")))
+}
+
+/// The moving version of a big cover, to add over the still one, for the album `song` is on. It is
+/// asked for once it is first seen.
+pub fn motion_cover(
+    s: &Lyra,
+    art: Option<&Artwork>,
+    song: &str,
+    radius: f32,
+    t: Theme,
+) -> Option<El> {
+    let art =
+        art.filter(|a| s.motion_cover > 0 && !t.reduced_motion && !a.url_template.is_empty())?;
+    let layer = |name| pin_fill(el().key(format!("{name}-{}", art.url_template))).a11y_hidden();
+    match s.films.get(art) {
+        Some(film) => Some(
+            layer("film")
+                .radius(radius)
+                .clip_rounded(radius)
+                .video(film?, SurfaceFit::Fill)
+                .transition(Transition::opacity()),
+        ),
+        None => {
+            let (art, song) = (art.clone(), song.to_owned());
+            Some(layer("want-film").on_visible(move |s: &mut Lyra, seen, _| {
+                if seen {
+                    s.want_film(&art, &song);
+                }
+            }))
+        }
+    }
 }
 
 /// The selection behind the active segment of a segmented control, to add before its label. It

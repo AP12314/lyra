@@ -450,7 +450,7 @@ pub fn disk_cache_dir() -> Option<PathBuf> {
         .map(|d| d.join("lyra").join("art"))
 }
 
-fn disk_cache_filename(template: &str, side: u32) -> String {
+pub(crate) fn disk_cache_filename(template: &str, side: u32) -> String {
     let digest = Sha256::digest(template.as_bytes());
     let hex = crate::setup::hex(digest.as_slice());
     format!("{hex}_{side}.img")
@@ -534,7 +534,7 @@ fn read_cached_image_file(path: &Path) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-fn prune_disk_cache_dir(dir: &Path, max_bytes: u64) {
+pub(crate) fn prune_disk_cache_dir(dir: &Path, max_bytes: u64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -690,7 +690,7 @@ fn disk_writer_loop(writer: Arc<DiskCacheWriter>) {
 
 // ── Shared HTTP agent & bounded artwork download pool ───────────────────────
 
-fn build_agent(https_only: bool) -> ureq::Agent {
+pub(crate) fn build_agent(https_only: bool, limit: Duration) -> ureq::Agent {
     let mut cfg = ureq::Agent::config_builder()
         .https_only(https_only)
         .http_status_as_error(false)
@@ -702,7 +702,7 @@ fn build_agent(https_only: bool) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_send_request(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(12)))
-        .timeout_global(Some(Duration::from_secs(20)));
+        .timeout_global(Some(limit));
     if https_only {
         cfg = cfg.proxy(crate::setup::env_proxy());
     }
@@ -714,10 +714,10 @@ fn build_agent(https_only: bool) -> ureq::Agent {
 /// competing with `lyra-apple`'s API connection pool.
 fn artwork_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| build_agent(true))
+    AGENT.get_or_init(|| build_agent(true, Duration::from_secs(20)))
 }
 
-fn is_safe_https_url(url: &str) -> bool {
+pub(crate) fn is_safe_https_url(url: &str) -> bool {
     let url = url.trim();
     if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
@@ -734,7 +734,7 @@ fn is_safe_https_url(url: &str) -> bool {
     !authority.as_str().contains('@') && !authority.host().is_empty()
 }
 
-fn resolve_redirect(base: &str, location: &str) -> Option<String> {
+pub(crate) fn resolve_redirect(base: &str, location: &str) -> Option<String> {
     let location = location.trim();
     if location.is_empty()
         || location
@@ -763,9 +763,10 @@ fn resolve_redirect(base: &str, location: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}{dir}{location}"))
 }
 
-fn fetch_http_bytes(
+pub(crate) fn fetch_http_bytes(
     agent: &ureq::Agent,
     start_url: &str,
+    limit: u64,
     allow: impl Fn(&str) -> bool,
 ) -> Option<Vec<u8>> {
     if !allow(start_url) {
@@ -809,7 +810,7 @@ fn fetch_http_bytes(
         return response
             .body_mut()
             .with_config()
-            .limit(MAX_IMAGE_BYTES)
+            .limit(limit)
             .read_to_vec()
             .ok();
     }
@@ -928,7 +929,14 @@ impl ArtLoader {
                 ),
                 None => fetch_with(
                     |_| None,
-                    |remote| fetch_http_bytes(artwork_agent(), remote, is_safe_https_url),
+                    |remote| {
+                        fetch_http_bytes(
+                            artwork_agent(),
+                            remote,
+                            MAX_IMAGE_BYTES,
+                            is_safe_https_url,
+                        )
+                    },
                     &req.template,
                     &req.url,
                     req.px,
@@ -1323,7 +1331,7 @@ fn fetch_inner(
     if offline_mode {
         return None;
     }
-    let bytes = fetch_http_bytes(artwork_agent(), url, is_safe_https_url)?;
+    let bytes = fetch_http_bytes(artwork_agent(), url, MAX_IMAGE_BYTES, is_safe_https_url)?;
     let decoded = decode_with_options(&bytes, side, compute_palette)?;
     if let Some(cache) = disk {
         cache.enqueue_write(template, side, bytes);
@@ -2162,7 +2170,7 @@ mod tests {
                 super::fetch_with(
                     |_| None,
                     |remote| {
-                        super::fetch_http_bytes(&agent, remote, |u| {
+                        super::fetch_http_bytes(&agent, remote, super::MAX_IMAGE_BYTES, |u| {
                             u.starts_with("http://127.0.0.1:")
                         })
                     },

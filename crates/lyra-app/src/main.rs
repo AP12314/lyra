@@ -28,6 +28,7 @@ mod duplicates;
 mod icons;
 mod keep_awake;
 mod keys;
+mod motion;
 mod notify;
 mod play_stats;
 mod progress;
@@ -258,6 +259,7 @@ fn poll(s: &mut Lyra, t: f64, tx: &mut Tx) -> bool {
 
 fn on_focus(s: &mut Lyra, focused: bool, _tx: &mut Tx) {
     s.window_focused = focused;
+    s.films.play(focused);
 }
 
 fn on_placement(s: &mut Lyra, p: WindowPlacement, tx: &mut Tx) -> bool {

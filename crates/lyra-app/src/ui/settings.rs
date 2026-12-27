@@ -1060,6 +1060,20 @@ fn appearance_card(s: &Lyra, t: Theme) -> El {
         t,
         |s, logo, _| s.sidebar_logo = logo,
     );
+    let films = segmented_choice(
+        "motion-cover",
+        s.motion_cover,
+        [
+            (0, "Off"),
+            (486, "486p"),
+            (768, "768p"),
+            (1080, "1080p"),
+            (2160, "4K"),
+        ],
+        300.0,
+        t,
+        |s, side, _| s.set_motion_cover(side),
+    );
     let mut sections = vec![theme_palette_section(s, t)];
     if let Some(mode_row) = theme_row {
         sections.push(mode_row);
@@ -1068,6 +1082,15 @@ fn appearance_card(s: &Lyra, t: Theme) -> El {
         accent_color_section(s, t),
         playbar_row,
         setting_row("Sidebar logo", logos, t),
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(setting_row("Animated covers", films, t))
+            .child(kit::label_wrap(
+                "Some albums have a moving cover. It plays in Now Playing and on the album's page while you use Lyra. A higher resolution is sharper and downloads more.",
+                theme::SMALL,
+                t.text3,
+            )),
         toggle_row(
             "rm-switch",
             "Reduce motion",
