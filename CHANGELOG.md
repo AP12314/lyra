@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 - When only part of a long playlist reaches Apple Music, "Add the Rest" adds the songs that aren't in it. The button is in the message and in the playlist's "…" menu until you close Lyra. It can take half a minute, because Apple Music shows new songs with a delay and Lyra checks what arrived first.
+- Covers of albums, playlists, songs and artists have a menu with Play Next, Add to Playlist, Download and more. Right-click the cover, or use its "…" button.
+- Albums with several discs show where each disc begins.
 - Press Ctrl+R to load the open page, Home and your library again, for example after adding a song on your phone.
 - Stop a running download with the Stop button on the Downloaded page or from the menu of what you are downloading. The songs it has finished stay.
 
@@ -20,6 +22,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lyra no longer drops the listening history waiting for Apple Music when it can't read its file.
 - Signing out of Last.fm and turning off listening history delete the waiting plays even if Lyra couldn't read their file. If Last.fm plays can't be deleted, Lyra says so.
 - Lyra says so when it can't save which duplicates you hid.
+- Pin Playlist is in the menu of playlists you haven't opened yet.
+- The queue shows 50 songs and says how many more there are.
+- Pages that can't load show the real reason. "Check your connection" is only there when the connection is the problem.
+- Shuffle and repeat are off while a station plays, because they do nothing there.
+- With the Apple Music playbar style, the "…" menu is there when nothing plays.
 - Turning shuffle off while a Play Next song plays goes on with the album. The rest of it used to be gone. Waiting Play Next songs also stay next when you turn shuffle on or off.
 - Play and Shuffle on a playlist follow the sorting and filter you see.
 - When an album or playlist can't be loaded, its Play button says why. It used to do nothing.
