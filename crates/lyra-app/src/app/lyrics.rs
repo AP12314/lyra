@@ -8,12 +8,46 @@ use rune::Tx;
 use super::{Load, Lyra, Panel};
 use crate::ui::mini::MiniStyle;
 
+/// The lines that light up together, as many as there are voices at once. The column rests on the
+/// first of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rest {
+    pub top: usize,
+    /// One bit for `top` and each line after it.
+    lit: u8,
+}
+
+impl Rest {
+    /// The most lines back a voice is followed, so that the newest one stays on screen.
+    const BACK: usize = 3;
+    /// One line running into the next by less than this, in milliseconds, is no second voice.
+    const OVERLAP: f64 = 250.0;
+
+    pub fn new(lines: impl IntoIterator<Item = usize>) -> Option<Self> {
+        let mut lines = lines.into_iter();
+        let top = lines.next()?;
+        let lit = lines.fold(1, |lit, i| lit | 1 << (i - top));
+        Some(Self { top, lit })
+    }
+
+    pub fn lines(self) -> impl Iterator<Item = usize> {
+        (0..=Self::BACK + 1)
+            .filter(move |k| self.lit >> k & 1 == 1)
+            .map(move |k| self.top + k)
+    }
+
+    /// How many lines `i` is from the nearest lit one.
+    pub fn away(self, i: usize) -> usize {
+        self.lines().map(|l| l.abs_diff(i)).min().unwrap_or(0)
+    }
+}
+
 /// One automatic scroll in flight. The column already rests on `to`; every line closes the
 /// distance on its own spring, a beat after the line above it, as Apple Music moves them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Move {
-    pub from: usize,
-    pub to: usize,
+    pub from: Rest,
+    pub to: Rest,
     at: f64,
 }
 
@@ -29,10 +63,11 @@ impl Move {
     /// How much of the way line `i` still has to go: 1 when the move starts, 0 at rest.
     pub fn left(self, i: usize, now: f64) -> f32 {
         // A jump to a distant line moves the column as one.
-        let row = if self.from.abs_diff(self.to) > 3 {
+        let (from, to) = (self.from.top, self.to.top);
+        let row = if from.abs_diff(to) > 3 {
             0
         } else {
-            i.saturating_sub(self.from.min(self.to)).min(Self::ROWS)
+            i.saturating_sub(from.min(to)).min(Self::ROWS)
         };
         let t = (now - self.at - row as f64 * Self::STAGGER).max(0.0) * Self::SPRING;
         ((1.0 + t) * (-t).exp()) as f32
@@ -47,13 +82,29 @@ fn sets_off(ly: &Lyrics, i: usize) -> f64 {
 }
 
 impl Lyra {
-    /// The line the column rests on: the sung one, or the next once it is about to start.
-    fn lyric_rest_at(&self, pos: f64) -> Option<usize> {
+    /// The lines the column rests on: every one that is sung, and the next once it is about to
+    /// start or nobody sings any more, as on the iPhone.
+    fn lyric_rest_at(&self, pos: f64) -> Option<Rest> {
         let line = self.lyric_line?;
         let ly = self.current_lyrics()?;
+        let end = |i: usize| ly.lines[i].end_ms as f64;
+        let back = line.saturating_sub(Rest::BACK);
         let next = line + 1;
-        let early = !self.reduce_motion && next < ly.lines.len() && pos >= sets_off(ly, next);
-        Some(if early { next } else { line })
+        let early = !self.reduce_motion
+            && next < ly.lines.len()
+            && (pos >= sets_off(ly, next)
+                || (back..=line).all(|i| end(i) <= pos)
+                    && !crate::ui::lyrics::gap_before(&ly.lines, next, true));
+        if early {
+            let cue = ly.lines[next].start_ms as f64;
+            let still = |i: &usize| end(*i) > cue + Rest::OVERLAP;
+            return Rest::new((back..=line).filter(still).chain([next]));
+        }
+        let cue = ly.lines[line].start_ms as f64;
+        let sung = |i: &usize| end(*i) > pos && (*i == line || end(*i) > cue + Rest::OVERLAP);
+        // The last voice stays lit until the next one.
+        Rest::new((back..=line).filter(sung))
+            .or_else(|| Rest::new((back..=line).max_by(|a, b| end(*a).total_cmp(&end(*b)))))
     }
 
     pub(super) fn update_lyric_moves(&mut self, pos: f64, tx: &mut Tx) -> bool {
@@ -87,7 +138,7 @@ impl Lyra {
     pub fn lyric_steps(&self, y: impl Fn(usize) -> f32) -> Vec<f32> {
         self.lyric_moves
             .iter()
-            .map(|m| y(m.to) - y(m.from))
+            .map(|m| y(m.to.top) - y(m.from.top))
             .collect()
     }
 
@@ -186,7 +237,7 @@ impl Lyra {
         }
     }
 
-    /// The word-fill clock for the active line and how soon lyrics next need a frame:
+    /// The word-fill clock for the sung lines and how soon lyrics next need a frame:
     /// display-rate (`Duration::ZERO`, vsync-paced by Rune) while a word-timed line is on screen
     /// and playing, or at exact word/line boundaries otherwise. Pure local clock work: no extra
     /// status polls.
@@ -194,61 +245,53 @@ impl Lyra {
         if !self.lyrics_on_screen() {
             return (None, None);
         }
-        let next_line_wake = || -> Option<Duration> {
-            if !playing {
-                return None;
-            }
-            let ly = self.current_lyrics()?;
-            if !ly.synced {
-                return None;
-            }
-            let next_i = self.lyric_line.map_or(0, |i| i + 1);
-            let next_start = ly.lines.get(next_i)?.start_ms as f64;
-            let wake_at = if !self.reduce_motion && next_i > 0 {
-                let start = sets_off(ly, next_i);
-                if start > pos { start } else { next_start }
+        let (Some(ly), rest) = (self.current_lyrics(), self.lyric_rest_at(pos)) else {
+            return (None, None);
+        };
+        let next = self.lyric_line.map_or(0, |i| i + 1);
+        let set_off = (next < ly.lines.len() && ly.synced).then(|| {
+            let start = if self.reduce_motion || next == 0 {
+                f64::NEG_INFINITY
             } else {
-                next_start
+                sets_off(ly, next)
             };
-            let wait_ms = (wake_at - pos).ceil().clamp(0.0, 1000.0) as u64;
-            Some(Duration::from_millis(wait_ms))
-        };
-        let Some(l) = self
-            .lyric_line
-            .and_then(|i| self.current_lyrics()?.lines.get(i))
-            .filter(|l| crate::ui::lyrics::has_words(l))
-        else {
-            return (None, next_line_wake());
-        };
-        let next = l.words.iter().find(|w| w.start_ms as f64 > pos);
-        if self.reduce_motion {
-            // Snap to the end of the last word begun, so whole words light at once.
-            let fill = l
-                .words
-                .iter()
-                .rfind(|w| w.start_ms as f64 <= pos)
-                .map_or(l.start_ms as f64, |w| w.end_ms as f64);
-            let wake = next
-                .map(|w| {
-                    Duration::from_millis(((w.start_ms as f64 - pos).ceil() as u64).clamp(16, 1000))
-                })
-                .or_else(next_line_wake);
-            return (Some(fill), wake.filter(|_| playing));
-        }
+            if start > pos {
+                start
+            } else {
+                ly.lines[next].start_ms as f64
+            }
+        });
+        let lit = || rest.into_iter().flat_map(Rest::lines).map(|i| &ly.lines[i]);
+        let timed = || lit().filter(|l| crate::ui::lyrics::has_words(l));
+        let words = || timed().flat_map(|l| &l.words);
         // Once the last word has settled nothing moves, so sleep until the next one.
-        let sung = l
-            .words
-            .iter()
-            .any(|w| (w.start_ms as f64..crate::ui::lyrics::settles_at(w)).contains(&pos));
-        let wake = match next {
-            _ if !playing => None,
-            _ if sung => Some(Duration::ZERO),
-            Some(w) => Some(Duration::from_millis(
-                (w.start_ms as f64 - pos).ceil().clamp(0.0, 1000.0) as u64,
-            )),
-            None => next_line_wake(),
+        let sung = !self.reduce_motion
+            && words()
+                .any(|w| (w.start_ms as f64..crate::ui::lyrics::settles_at(w)).contains(&pos));
+        let wake = if !playing {
+            None
+        } else if sung {
+            Some(Duration::ZERO)
+        } else {
+            lit()
+                .map(|l| l.end_ms as f64)
+                .chain(words().map(|w| w.start_ms as f64))
+                .filter(|at| *at > pos)
+                .chain(set_off)
+                .min_by(f64::total_cmp)
+                .map(|at| Duration::from_millis((at - pos).ceil().clamp(0.0, 1000.0) as u64))
         };
-        (Some(pos), wake)
+        let fill = timed().next().map(|_| {
+            if self.reduce_motion {
+                // It only has to change with every new word: each line works out its own.
+                timed()
+                    .map(|l| crate::ui::lyrics::whole_words(l, pos))
+                    .sum()
+            } else {
+                pos
+            }
+        });
+        (fill, wake)
     }
 
     /// The fullscreen lyric viewport changed size. Follow once the width is known.
@@ -314,7 +357,7 @@ impl Lyra {
         if self.fs_lyric_w < 1.0 || self.fs_lyric_h < 1.0 {
             return false;
         }
-        let (Some(i), Some(lyrics)) = (self.lyric_rest, self.current_lyrics()) else {
+        let (Some(rest), Some(lyrics)) = (self.lyric_rest, self.current_lyrics()) else {
             return true;
         };
         if !lyrics.synced {
@@ -324,7 +367,7 @@ impl Lyra {
             lyrics,
             self.fs_lyric_w,
             self.fs_lyric_h,
-            i,
+            rest.top,
             self.lyrics_type(),
         );
         self.scroll_lyrics(tx, ly::FS_SCROLL, y);
@@ -333,7 +376,7 @@ impl Lyra {
 
     fn follow_drawer_lyrics(&self, tx: &mut Tx) -> bool {
         use crate::ui::lyrics as ly;
-        let (Some(i), Some(lyrics)) = (self.lyric_rest, self.current_lyrics()) else {
+        let (Some(rest), Some(lyrics)) = (self.lyric_rest, self.current_lyrics()) else {
             return true;
         };
         if !lyrics.synced {
@@ -347,7 +390,7 @@ impl Lyra {
             crate::ui::INSPECTOR_W
         };
         let w = (drawer_w - 2.0 * ly::DRAWER_PAD_X).max(120.0);
-        let y = ly::drawer_scroll_y(lyrics, w, self.drawer_lyric_h, i, self.lyrics_type());
+        let y = ly::drawer_scroll_y(lyrics, w, self.drawer_lyric_h, rest.top, self.lyrics_type());
         self.scroll_lyrics(tx, "drawer-scroll", y);
         true
     }
@@ -416,7 +459,7 @@ mod tests {
             let pos = f64::from(ms);
             app.lyric_line = app.lyric_index(pos);
             app.update_lyric_moves(pos, &mut tx);
-            let column = place(app.lyric_rest.unwrap());
+            let column = place(app.lyric_rest.unwrap().top);
             seen.push(
                 [0, 1, 2].map(|i| place(i) - column + app.lyric_offset(i, &app.lyric_steps(place))),
             );
@@ -484,7 +527,51 @@ mod tests {
         assert_eq!(wake(1_500.0), Some(Duration::ZERO), "still settling");
         assert_eq!(wake(1_800.0), Some(Duration::from_millis(200)));
         assert_eq!(wake(2_000.0), Some(Duration::ZERO));
-        assert_eq!(wake(2_800.0), None, "the last word is lit");
+        assert_eq!(
+            wake(2_800.0),
+            Some(Duration::from_millis(200)),
+            "the last word is lit, and the line ends"
+        );
+        assert_eq!(wake(3_000.0), None);
+    }
+
+    #[test]
+    fn voices_that_overlap_light_up_together() {
+        let mut app = player();
+        app.play_tracks(vec![song("a", 180_000)], Start::Track(0));
+        let line = |start_ms, end_ms| lyra_core::LyricLine {
+            start_ms,
+            end_ms,
+            text: "la".into(),
+            ..Default::default()
+        };
+        let lines = vec![
+            line(1_000, 5_000),
+            line(2_000, 6_000),
+            line(7_000, 9_100),
+            line(9_000, 10_000),
+            line(20_000, 21_000),
+        ];
+        let synced = true;
+        app.lyrics
+            .insert("a".into(), Load::Ready(Lyrics { synced, lines }));
+        let mut lit = |pos| {
+            app.lyric_line = app.lyric_index(pos);
+            let rest = app.lyric_rest_at(pos).unwrap();
+            assert_eq!(Some(rest.top), rest.lines().next());
+            rest.lines().collect::<Vec<_>>()
+        };
+        assert_eq!(lit(1_500.0), [0]);
+        assert_eq!(lit(3_000.0), [0, 1], "the first voice stays on top");
+        assert_eq!(lit(5_500.0), [1]);
+        assert_eq!(lit(6_100.0), [2], "nobody sings, so the next one waits");
+        assert_eq!(
+            lit(9_050.0),
+            [3],
+            "running into the next is no second voice"
+        );
+        assert_eq!(lit(12_000.0), [3], "dots take the time until the next one");
+        assert_eq!(lit(20_500.0), [4]);
     }
 
     #[test]

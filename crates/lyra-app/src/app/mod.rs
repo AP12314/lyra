@@ -33,7 +33,7 @@ mod catalog;
 mod desktop;
 pub mod downloads;
 mod duplicates;
-mod lyrics;
+pub mod lyrics;
 mod playback;
 mod playlist_edit;
 mod playlist_save;
@@ -440,8 +440,8 @@ pub struct Lyra {
     pub lyric_fill_ms: Option<f64>,
     /// Set when the active line moved and the scroller has not caught up yet.
     lyric_scroll_pending: bool,
-    /// The line the column rests on, a moment ahead of [`Self::lyric_line`].
-    pub lyric_rest: Option<usize>,
+    /// The lines the column rests on, a moment ahead of [`Self::lyric_line`].
+    pub lyric_rest: Option<lyrics::Rest>,
     pub lyric_moves: Vec<lyrics::Move>,
     /// True after a tick that saw a hand-scroll hold, so the next quiet tick follows again.
     lyric_was_held: bool,

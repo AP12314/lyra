@@ -17,6 +17,7 @@ use rune::{Beat, Color, El, Live, LoopSpec, Sequence, col, el, memo, row, text};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::Lyra;
+use crate::app::lyrics::Rest;
 use crate::icons;
 use crate::theme::{self, Theme};
 use crate::ui::kit::{self, ChildOpt};
@@ -179,7 +180,7 @@ thread_local! {
     static META_MEMO: RefCell<[Option<LyricsMeta>; 2]> = const { RefCell::new([None, None]) };
     static COLUMN_MEMO: RefCell<[Option<ColumnMemo>; 2]> = const { RefCell::new([None, None]) };
     /// Room for the lines that can be moving at once, with their backing vocals.
-    static PLACED_MEMO: RefCell<[Option<Placed>; 8]> = const { RefCell::new([const { None }; 8]) };
+    static PLACED_MEMO: RefCell<[Option<Placed>; 16]> = const { RefCell::new([const { None }; 16]) };
     static STAGE: RefCell<Stage> = RefCell::default();
 }
 
@@ -195,15 +196,18 @@ fn shares(s: &Lyra, i: usize) -> Vec<f32> {
 }
 
 /// The places the column has rested on, in the order of [`shares`].
-fn rests(s: &Lyra) -> impl Iterator<Item = Option<usize>> {
+fn rests(s: &Lyra) -> impl Iterator<Item = Option<Rest>> {
     let first = s.lyric_moves.first().map_or(s.lyric_rest, |m| Some(m.from));
     std::iter::once(first).chain(s.lyric_moves.iter().map(|m| Some(m.to)))
 }
 
 /// How far line `i` is from its place in the column: on its way there, or down to make room for
-/// the sung line above it.
+/// the sung lines above it.
 fn offset(s: &Lyra, i: usize, steps: &[f32], rooms: &[f32]) -> f32 {
-    let room = |rest: Option<usize>| rest.filter(|r| *r < i).map_or(0.0, |r| rooms[r]);
+    let room = |rest: Option<Rest>| -> f32 {
+        let sung = rest.into_iter().flat_map(Rest::lines);
+        sung.filter(|l| *l < i).map(|l| rooms[l]).sum()
+    };
     let rooms = rests(s).zip(shares(s, i)).map(|(r, share)| room(r) * share);
     s.lyric_offset(i, steps) + rooms.sum::<f32>()
 }
@@ -498,7 +502,13 @@ pub fn instrumental_gap(prev: &LyricLine, next: &LyricLine) -> bool {
 }
 
 pub fn gap_before(lines: &[LyricLine], i: usize, synced: bool) -> bool {
-    i > 0 && synced && instrumental_gap(&lines[i - 1], &lines[i])
+    i > 0 && synced && instrumental_gap(last_voice(lines, i), &lines[i])
+}
+
+/// The line before `i` that is sung the longest: another voice can go on past the last line.
+fn last_voice(lines: &[LyricLine], i: usize) -> &LyricLine {
+    let before = lines[i.saturating_sub(4)..i].iter();
+    before.max_by_key(|l| l.end_ms).unwrap_or(&lines[i - 1])
 }
 
 pub fn column_tops(
@@ -609,16 +619,16 @@ struct Look {
 
 /// How soft line `i` is while the column rests on `rest`. `plain` keeps every line readable, for
 /// Reduce Motion and while the lyrics are scrolled by hand.
-fn softness(rest: Option<usize>, i: usize, plain: bool) -> f32 {
-    match rest.map(|rest| i.abs_diff(rest)) {
+fn softness(rest: Option<Rest>, i: usize, plain: bool) -> f32 {
+    match rest.map(|rest| rest.away(i)) {
         Some(away @ 1..) if !plain => BLUR[away.min(BLUR.len()) - 1],
         _ => 0.0,
     }
 }
 
 /// Line `i` over the artwork, where the lines that are not sung are `size` as large.
-fn focus(rest: Option<usize>, i: usize, plain: bool, size: f32) -> Look {
-    if rest == Some(i) {
+fn focus(rest: Option<Rest>, i: usize, plain: bool, size: f32) -> Look {
+    if rest.is_some_and(|rest| rest.away(i) == 0) {
         return Look {
             lit: 1.0,
             dim: 0.38,
@@ -642,8 +652,12 @@ fn focus(rest: Option<usize>, i: usize, plain: bool, size: f32) -> Look {
 }
 
 /// The same in the drawer, where lines keep their size.
-fn drawer_focus(rest: Option<usize>, i: usize, plain: bool) -> Look {
-    let on = if rest == Some(i) { 1.0 } else { 0.0 };
+fn drawer_focus(rest: Option<Rest>, i: usize, plain: bool) -> Look {
+    let on = if rest.is_some_and(|rest| rest.away(i) == 0) {
+        1.0
+    } else {
+        0.0
+    };
     Look {
         lit: on,
         dim: 0.0,
@@ -700,6 +714,12 @@ fn word_spans(l: &LyricLine, pos: f64, lit: Color, dim: Color) -> Vec<Span> {
 fn smooth(f: f64) -> f32 {
     let f = f.clamp(0.0, 1.0) as f32;
     f * f * (3.0 - 2.0 * f)
+}
+
+/// The end of the last word begun by `pos`, so that Reduce Motion lights whole words at once.
+pub fn whole_words(l: &LyricLine, pos: f64) -> f64 {
+    let begun = l.words.iter().rfind(|w| w.start_ms as f64 <= pos);
+    begun.map_or(l.start_ms as f64, |w| w.end_ms as f64)
 }
 
 /// When a word that has been sung stops moving.
@@ -779,6 +799,29 @@ impl Piece {
     }
 }
 
+/// The narrowest `text` can be in as few rows as it takes in `width`, so that they come out about
+/// as long as each other, as on the iPhone.
+fn balanced(text: &str, style: rune::TextStyle, width: f32) -> f32 {
+    let height = |w: f32| rune::text::measure(text, &[], style, Some(w)).1;
+    let least = height(width);
+    if least < style.line_height * 1.5 {
+        return width;
+    }
+    let words = text.split_whitespace();
+    let longest = words.map(|word| rune::text::advance(word, style));
+    let mut low = longest.fold(width * 0.5, f32::max).ceil();
+    let mut high = width;
+    while high - low > 4.0 {
+        let mid = (low + high) * 0.5;
+        if height(mid) > least {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    high
+}
+
 /// Scripts whose letters join up are never taken apart.
 fn letters_stand_alone(s: &str) -> bool {
     s.chars().all(
@@ -815,15 +858,13 @@ impl Ink {
     }
 
     fn base(&self, l: &LyricLine) -> El {
-        text(l.text.as_str())
-            .font(self.style)
-            .w(self.width)
-            .wrap()
-            .align(if self.end {
-                rune::Align::End
-            } else {
-                rune::Align::Start
-            })
+        let spare = self.width - balanced(&l.text, self.style, self.width);
+        let e = text(l.text.as_str()).font(self.style).w(self.width).wrap();
+        if self.end {
+            e.pl(spare).align(rune::Align::End)
+        } else {
+            e.pr(spare).align(rune::Align::Start)
+        }
     }
 
     /// Every word of `l` in its place, or `None` when the line has to be drawn whole.
@@ -861,7 +902,8 @@ impl Ink {
         }
         let caret =
             |s: &str, i| rune::text::measure_byte_x_with(s, i, self.style, Default::default());
-        let rows = rune::text::measure_line_metrics(&l.text, self.style, Some(self.width));
+        let wrap = balanced(&l.text, self.style, self.width);
+        let rows = rune::text::measure_line_metrics(&l.text, self.style, Some(wrap));
         let mut syllables = Vec::with_capacity(l.words.len());
         let mut byte = 0;
         for w in &l.words {
@@ -1064,12 +1106,10 @@ fn line(
         }
         let ink = ink(look);
         let body = if ink.rise > 0.0 && v.timed {
-            // Reduce Motion lights whole words, so it goes by the steps of the fill instead.
-            let pos = if s.reduce_motion {
-                s.lyric_fill_ms.unwrap_or(start)
-            } else {
-                s.progress.position_ms(s.clock)
-            };
+            let mut pos = s.progress.position_ms(s.clock);
+            if s.reduce_motion {
+                pos = whole_words(&v.lead, pos);
+            }
             seek_on_press(ink.render(v, pos, s.reduce_motion), start).key("line")
         } else {
             let ver = (
@@ -1147,7 +1187,7 @@ pub fn drawer(s: &Lyra, w: f32, t: Theme) -> El {
         .gap(GAP * drawer_style.size);
     for (i, l) in ly.lines.iter().enumerate() {
         if gap_before(&ly.lines, i, ly.synced) {
-            let in_gap = pos >= ly.lines[i - 1].end_ms as f64 && pos < l.start_ms as f64;
+            let in_gap = pos >= last_voice(&ly.lines, i).end_ms as f64 && pos < l.start_ms as f64;
             c = c.child(carried(
                 breath_dots(
                     &format!("g{i}"),
@@ -1280,7 +1320,7 @@ pub fn big(s: &Lyra, w: f32, h: f32, reduced: bool) -> El {
         .pb((h - lead).max(0.0));
     for (i, l) in ly.lines.iter().enumerate() {
         if gap_before(&ly.lines, i, true) {
-            let in_gap = pos >= ly.lines[i - 1].end_ms as f64 && pos < l.start_ms as f64;
+            let in_gap = pos >= last_voice(&ly.lines, i).end_ms as f64 && pos < l.start_ms as f64;
             c = c.child(carried(
                 breath_dots(
                     &format!("G{i}"),
@@ -1468,7 +1508,7 @@ mod tests {
         };
         assert_eq!(sung(1_000, 1_200), 1_000.0 + RISE_MS);
         assert_eq!(sung(1_000, 3_000), 3_000.0 + GLOW_FADE_MS);
-        assert_eq!(softness(Some(3), 5, true), 0.0);
+        assert_eq!(softness(Rest::new([3]), 5, true), 0.0);
     }
 
     #[test]
@@ -1534,7 +1574,7 @@ mod tests {
 
         let mut s = Lyra::new(Backend::mock(), Saved::default());
         let mut down = |sung| {
-            s.lyric_rest = Some(sung);
+            s.lyric_rest = Rest::new([sung]);
             [0, 1, 2].map(|i| offset(&s, i, &[], &rooms))
         };
         assert_eq!(down(0), [0.0; 3]);
@@ -1560,7 +1600,7 @@ mod tests {
         assert!(c.heights[2] > c.heights[1] && c.heights[1] > c.heights[0]);
         let mut s = Lyra::new(Backend::mock(), Saved::default());
         for sung in 0..4 {
-            s.lyric_rest = Some(sung);
+            s.lyric_rest = Rest::new([sung]);
             let top = |i| c.tops[i] + offset(&s, i, &[], &c.rooms);
             for i in 0..3 {
                 let size = if i == sung { 1.0 / BIG_REST } else { 1.0 };
@@ -1571,6 +1611,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_rows_of_a_line_are_about_as_long_as_each_other() {
+        let style = theme::LyricsFont::Sans.style(40.0);
+        let whole = "Pray for me now, pray for me now";
+        let width = rune::text::advance("Pray for me now, pray for me", style) + 4.0;
+        let wrap = balanced(whole, style, width);
+        let rows = rune::text::measure_line_metrics(whole, style, Some(wrap));
+        let rows: Vec<_> = rows.iter().map(|r| whole[r.range.clone()].trim()).collect();
+        assert_eq!(rows, ["Pray for me now,", "pray for me now"]);
+        assert_eq!(balanced("Pray for me", style, width), width);
+        assert_eq!(balanced(&"o".repeat(80), style, width), width);
     }
 
     #[test]
@@ -1682,7 +1735,7 @@ mod tests {
             }),
         );
         s.lyric_line = Some(0);
-        s.lyric_rest = Some(0);
+        s.lyric_rest = Rest::new([0]);
 
         let mut rt = Runtime::new(s, crate::ui::view, (1280.0, 800.0), Env::default());
         rt.frame(0.0);
