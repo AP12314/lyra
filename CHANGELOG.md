@@ -11,6 +11,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - When only part of a long playlist reaches Apple Music, "Add the Rest" adds the songs that aren't in it. The button is in the message and in the playlist's "…" menu until you close Lyra. It can take half a minute, because Apple Music shows new songs with a delay and Lyra checks what arrived first.
 - Now Playing has a moving light behind it, mixed from the colours of the cover. It speeds up with the bass of the song on Linux and holds still with Reduce Motion or while paused.
 - Backing vocals appear in smaller type under the line they answer, only while it is sung.
+- Albums with a moving cover in Apple Music show it in Now Playing and on their page. Choose its resolution or turn it off with "Animated covers" in Settings. Lyra keeps up to 2 GB of these covers on disk, so they aren't downloaded each time.
+- When several voices sing at once, all their lines light up.
 - Covers of albums, playlists, songs and artists have a menu with Play Next, Add to Playlist, Download and more. Right-click the cover, or use its "…" button.
 - Albums with several discs show where each disc begins.
 - Press Ctrl+R to load the open page, Home and your library again, for example after adding a song on your phone.
@@ -19,12 +21,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 - Plays wait for Last.fm for two weeks, which is how long Last.fm accepts them, however many there are.
 - Synced lyrics move line by line on springs, and each word rises and lights up as it is sung. Words that are held glow.
-- Full-screen Now Playing shows the cover over the whole height of the window, with the controls centred beside the lyrics.
+- In a wide window, full-screen Now Playing gives the cover the left half and the lyrics the right one. The controls come out under the song while the pointer or the keyboard is there.
+- Lyrics lines that need several rows light up as one, in rows of about the same length.
+- Buttons have a rounder, glass-like face.
 - The MiniPlayer opens at 360×375, or 360×690 with lyrics or the queue, can be up to 550 wide with lyrics, and gives a maximized window back maximized.
 - On Linux desktops other than KDE Plasma, Lyra draws the window buttons as three lights at the left. Nothing changes on KDE, on Windows or with your desktop's own title bar.
 - Album and playlist pages have a new header, sidebar rows say what each item is, and favourites are a star.
 - Large covers load at 1200 pixels instead of 600, so they are sharp on high-resolution displays.
-- Lyrics in the Sans font use SF Pro Display when it is installed, but no longer the variable SF Pro font. It is drawn too wide and takes 40 MB of memory. You can still choose it in Settings.
 - The crossfade setting says that songs with different sample rates follow each other without a blend.
 
 ### Fixed
