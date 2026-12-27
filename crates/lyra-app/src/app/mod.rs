@@ -397,6 +397,13 @@ pub struct Lyra {
     pub output_devices: Load<Vec<AudioOutputDevice>>,
     pub output_device: Option<String>,
     pub output_error: Option<String>,
+    /// Counts the outputs chosen, so that a slow one doesn't replace a later choice.
+    output_choice: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The play (`play_seq`) that is being moved to another output.
+    switching_output: Option<u64>,
+    /// The play that ended because an output failed, or 0. Written by the switches themselves, so
+    /// the last one to report knows about all of them.
+    output_lost: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub eq_open: bool,
     pub eq_preset_menu_open: bool,
     pub equalizer: EqualizerSettings,
@@ -745,6 +752,9 @@ impl Lyra {
             output_devices: Load::Idle,
             output_device: saved.output_device.clone(),
             output_error: None,
+            output_choice: Default::default(),
+            output_lost: Default::default(),
+            switching_output: None,
             eq_open: false,
             eq_preset_menu_open: false,
             equalizer: saved.equalizer.clone(),
@@ -1295,6 +1305,12 @@ impl Lyra {
             self.settings.drm = DrmUi::Failed(msg.to_string());
         }
         self.downloads.clear_busy(msg);
+        if matches!(
+            self.update.ui,
+            UpdateUi::Checking | UpdateUi::Installing(..)
+        ) {
+            self.update.ui = UpdateUi::Failed(msg.to_string());
+        }
         self.recommendations.loading = false;
         if let Some(session) = self.queue.station_mut() {
             session.loading = false;
@@ -1576,6 +1592,15 @@ impl Lyra {
                 .map_or(ArtistCatalogResolution::Missing, |cid| {
                     ArtistCatalogResolution::Resolved(cid.to_string())
                 }),
+        }
+    }
+
+    /// The catalog id of an artist, whose own id is another one if they are from the library.
+    pub(crate) fn catalog_artist_id(&self, artist: &lyra_core::Artist) -> Option<String> {
+        let own = artist.catalog_id.as_deref().unwrap_or(&artist.id);
+        match self.resolve_library_artist_catalog_id(own) {
+            ArtistCatalogResolution::Resolved(id) => Some(id),
+            _ => None,
         }
     }
 
@@ -1884,7 +1909,14 @@ impl Lyra {
         match item {
             Item::Album(a) => self.go_from(Page::Album(a.id.clone()), matched),
             Item::Playlist(p) => self.go_from(Page::Playlist(p.id.clone()), matched),
-            Item::Artist(a) => self.go_from(Page::Artist(a.id.clone()), matched),
+            Item::Artist(a) => match self.catalog_artist_id(a) {
+                Some(id) => self.go_from(Page::Artist(id), matched),
+                // Only in the library, for example from the user's own uploads.
+                None => {
+                    self.go(Page::Library(LibTab::Artists));
+                    self.open_library_artist(&a.id);
+                }
+            },
             Item::Station(st) => self.open_station(st.clone()),
             Item::Track(t) => {
                 let t = t.clone();
@@ -2616,6 +2648,81 @@ mod tests {
                 .is_some_and(|t| t.text.contains("isn't available")),
             "ambiguous artist click should inform user without searching"
         );
+    }
+
+    #[test]
+    fn a_library_artist_opens_the_catalog_page_or_stays_in_the_library() {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.sync = true;
+        let artist = |id: &str, catalog_id: Option<&str>| {
+            Item::Artist(lyra_core::Artist {
+                id: id.into(),
+                catalog_id: catalog_id.map(Into::into),
+                name: "Someone".into(),
+                ..Default::default()
+            })
+        };
+        app.open_item(&artist("r.one", Some("artist-1")), String::new());
+        assert_eq!(app.page, Page::Artist("artist-1".into()));
+        app.open_item(&artist("r.two", None), String::new());
+        assert_eq!(app.page, Page::Library(LibTab::Artists));
+        assert_eq!(app.library_artist_id.as_deref(), Some("r.two"));
+        app.create_station_from_artist("r.two");
+        assert!(app.pending_play.is_none() && app.toast.is_some());
+    }
+
+    #[test]
+    fn a_song_lost_between_two_outputs_only_starts_again_if_it_played() {
+        for paused in [false, true] {
+            let mut app = Lyra::new(Backend::mock(), Saved::default());
+            app.sync = true;
+            app.play_album("album-0", Start::Play);
+            app.sync = false;
+            app.defer_spawns = true;
+            let play = app.play_seq;
+            app.select_output_device("chosen".into());
+            if paused {
+                app.toggle_play();
+            }
+            // A poll can see the empty player before the failed switch reports.
+            app.on_status(play, Ok(PlayerStatus::default()));
+            let order = std::sync::atomic::Ordering::Release;
+            app.output_lost.store(play, order);
+            app.deferred_spawns.remove(0)(&mut app);
+            // Nor may one that was read during the switch and arrives after it.
+            app.on_status(play, Ok(PlayerStatus::default()));
+            assert!(app.switching_output.is_none() && app.now.is_some());
+            if paused {
+                assert_eq!(app.status.state, lyra_core::PlayerState::Error);
+            } else {
+                assert!(app.is_playing());
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_read_before_a_failure_does_not_lose_the_position() {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.sync = true;
+        app.play_album("album-0", Start::Play);
+        app.seek_ms(60_000.0);
+        let play = app.play_seq;
+        app.fail_playback(None);
+        app.on_status(play, Ok(PlayerStatus::default()));
+        assert_eq!(app.status.state, lyra_core::PlayerState::Error);
+        assert!(app.progress.position_ms(app.clock) > 59_000.0);
+    }
+
+    #[test]
+    fn a_slow_output_does_not_replace_a_later_choice() {
+        let mut app = Lyra::new(Backend::mock(), Saved::default());
+        app.defer_spawns = true;
+        app.select_output_device("slow".into());
+        app.select_output_device("chosen".into());
+        app.output_error = None;
+        app.deferred_spawns.remove(0)(&mut app);
+        assert!(app.output_error.is_none());
+        assert_eq!(app.output_device.as_deref(), Some("chosen"));
     }
 
     #[test]
