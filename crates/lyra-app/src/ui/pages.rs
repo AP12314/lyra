@@ -21,8 +21,8 @@ use crate::theme::{self, Theme, fmt_time, fmt_total, parse_hex};
 use crate::ui::artist;
 use crate::ui::browse;
 use crate::ui::kit::{
-    self, ChildOpt, ItemRef, accent_btn, artwork, ic, icon_btn, item_card_ref, pin_fill, rise,
-    section_title,
+    self, ChildOpt, Gloss, ItemRef, accent_btn, artwork, ic, icon_btn, item_card_ref, pin_fill,
+    rise, section_title,
 };
 use crate::ui::menu::{self, MenuTarget};
 use crate::ui::{BOTTOM_CLEAR, INSET, TOP};
@@ -390,10 +390,7 @@ fn search_scope_toggle(scope: SearchScope, t: Theme) -> El {
         .padding(kit::TOOLBAR_SEG_INSET)
         .gap(2.0)
         .center_y()
-        .radius(kit::TOOLBAR_R)
-        .continuous_corners()
-        .fill(t.surface_alt)
-        .border(t.hair, t.sep)
+        .gloss(kit::TOOLBAR_R, t.surface_alt, t)
         .role("tablist")
         .label("Search scope")
         .child(seg("search-scope-apple", SearchScope::AppleMusic))
@@ -460,13 +457,12 @@ fn search_filter_pills(
         };
         let fill = if on { t.accent } else { t.surface };
         let ink = if on { Color::WHITE } else { t.text2 };
-        let mut pill = row()
+        let pill = row()
             .key(key)
             .h(30.0)
             .px(12.0)
             .center()
-            .radius(15.0)
-            .fill(fill)
+            .gloss(15.0, fill, t)
             .role("tab")
             .label(filter.label())
             .checked(on)
@@ -494,9 +490,6 @@ fn search_filter_pills(
                 },
                 ink,
             ));
-        if !on {
-            pill = pill.border(t.hair, t.sep);
-        }
         bar = bar.child(pill);
     }
     bar
@@ -1110,9 +1103,7 @@ fn recent_searches(s: &Lyra, t: Theme) -> El {
                 .pr(4.0)
                 .gap(6.0)
                 .center_y()
-                .radius(6.0)
-                .fill(t.surface)
-                .border(t.hair, t.sep)
+                .gloss(14.0, t.control, t)
                 .hover(t.hover)
                 .hover_group()
                 .role("button")
@@ -1150,9 +1141,7 @@ fn recent_searches(s: &Lyra, t: Theme) -> El {
                         .h(24.0)
                         .px(9.0)
                         .center()
-                        .radius(12.0)
-                        .fill(Color::TRANSPARENT)
-                        .border(t.hair, t.sep)
+                        .gloss(12.0, t.control, t)
                         .hover(t.hover)
                         .press(t.press)
                         .motion(theme::SNAP)
@@ -1251,8 +1240,7 @@ fn top_results(s: &Lyra, top: &[Item], songs: &[Track], w: f32, t: Theme) -> El 
                 .px(13.0)
                 .gap(6.0)
                 .center()
-                .radius(16.0)
-                .fill(t.accent)
+                .gloss(16.0, t.accent, t)
                 .role("button")
                 .label(format!("Play {}", first.title()))
                 .focusable(true)
@@ -1571,14 +1559,17 @@ fn hero(
                 .on_press(move |s: &mut Lyra| on_play(s, Start::Shuffle)),
         )
         .child(super::library::hero_library(h.in_library, t, on_add).radius(17.0))
-        .child(menu::more_button(
-            format!("hero-more-{}", h.id),
-            "More",
-            34.0,
-            h.menu,
-            t.text2,
-            t,
-        ));
+        .child(
+            menu::more_button(
+                format!("hero-more-{}", h.id),
+                "More",
+                34.0,
+                h.menu,
+                t.text2,
+                t,
+            )
+            .gloss(17.0, t.control, t),
+        );
 
     let mut info = col()
         .key("hero-info")

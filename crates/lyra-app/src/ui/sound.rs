@@ -12,7 +12,7 @@ use rune::{Align, Color, Cursor, Drag, El, Phase, ScrollSpec, Side, Tx, col, el,
 use crate::app::{Load, Lyra};
 use crate::icons;
 use crate::theme::{self, Theme};
-use crate::ui::kit::{self, ChildOpt, flex_col, ic, icon_btn, secondary_btn, toggle_btn};
+use crate::ui::kit::{self, ChildOpt, Gloss, flex_col, ic, secondary_btn, toggle_btn};
 use crate::ui::lyrics_options::{vocals_percent, vocals_track};
 use crate::ui::settings::{card_head, settings_card, switch};
 
@@ -1003,7 +1003,6 @@ pub fn playback_card(s: &Lyra, t: Theme) -> El {
                     secondary_btn("settings-eq-open", Some(&icons::SLIDERS), "Equalizer…", t)
                         .h(32.0)
                         .px(13.0)
-                        .radius(8.0)
                         .on_press(|s: &mut Lyra| s.open_equalizer()),
                 )
                 .child(
@@ -1040,10 +1039,7 @@ pub fn equalizer_sheet(s: &Lyra, win_w: f32, win_h: f32, t: Theme) -> El {
                 ))
                 .child(switch("eq-switch", "Enable Equalizer", eq.enabled, t).on_press(toggle_eq)),
         )
-        .child(
-            icon_btn("eq-close", &icons::CLOSE, 13.5, t.text2, "Close", t)
-                .on_press(|s: &mut Lyra| s.close_equalizer()),
-        );
+        .child(kit::close_btn("eq-close", t).on_press(|s: &mut Lyra| s.close_equalizer()));
     let preset_btn = row()
         .key("eq-preset-btn")
         .h(32.0)
@@ -1051,9 +1047,7 @@ pub fn equalizer_sheet(s: &Lyra, win_w: f32, win_h: f32, t: Theme) -> El {
         .px(12.0)
         .gap(8.0)
         .center_y()
-        .radius(8.0)
-        .fill(if t.dark { t.surface_alt } else { t.bg })
-        .border(1.0, t.sep)
+        .gloss(16.0, t.control, t)
         .role("button")
         .label("Equalizer preset")
         .focusable(true)
@@ -1079,7 +1073,6 @@ pub fn equalizer_sheet(s: &Lyra, win_w: f32, win_h: f32, t: Theme) -> El {
             secondary_btn("eq-reset", None, "Reset", t)
                 .h(32.0)
                 .px(14.0)
-                .radius(8.0)
                 .on_press(|s: &mut Lyra| s.reset_equalizer()),
         );
     let track_h = (win_h - 280.0).clamp(100.0, 156.0);

@@ -514,6 +514,7 @@ fn a_crossfade_moves_the_cover_and_the_names_but_does_not_say_mixing() {
 fn full_screen_says_mixing_where_the_audio_quality_was() {
     let mut app = player();
     app.fullscreen = true;
+    app.fs_card_open = true;
     app.quality = Some(lyra_core::StreamQuality {
         codec: "alac".into(),
         bit_depth: Some(24),

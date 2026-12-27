@@ -8,7 +8,7 @@ use rune::{Color, Cursor, El, col, el, row, text};
 use crate::app::{Load, Lyra, Page};
 use crate::icons;
 use crate::theme::{self, Theme};
-use crate::ui::kit::{self, ChildOpt, ItemRef, Tint, artwork, ic, rise, section_title};
+use crate::ui::kit::{self, ChildOpt, Gloss, ItemRef, Tint, artwork, ic, rise, section_title};
 use crate::ui::pages::{self, page_header};
 
 const TILES: [u32; 8] = [
@@ -212,9 +212,8 @@ pub fn suggestion_panel(s: &Lyra, t: Theme) -> El {
             let play_item = item.clone();
             el().key(format!("sug-hit-play-{index}"))
                 .size(26.0, 26.0)
-                .radius(13.0)
                 .center()
-                .fill(t.accent)
+                .gloss(13.0, t.accent, t)
                 .group_opacity(if selected { 1.0 } else { 0.0 }, 1.0)
                 .hover_scale(1.06)
                 .press_scale(0.94)

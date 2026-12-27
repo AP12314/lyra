@@ -12,7 +12,7 @@ use crate::duplicates::{
 use crate::icons;
 use crate::theme::{self, Theme};
 use crate::ui::kit::{
-    self, ChildOpt, accent_btn, flex_col, ic, icon_btn, secondary_btn, thumb, title_with_explicit,
+    self, ChildOpt, Gloss, accent_btn, flex_col, ic, secondary_btn, thumb, title_with_explicit,
 };
 
 /// Modal Liquid Glass sheet for reviewing and cleaning duplicate tracks.
@@ -53,10 +53,7 @@ pub fn sheet(s: &Lyra, state: &DuplicateState, win_w: f32, win_h: f32, t: Theme)
                 )
                 .child(kit::label_trunc(subtitle, theme::SMALL, t.text2)),
         )
-        .child(
-            icon_btn("dup-close", &icons::CLOSE, 13.5, t.text2, "Close", t)
-                .on_press(|s: &mut Lyra| s.close_duplicates()),
-        );
+        .child(kit::close_btn("dup-close", t).on_press(|s: &mut Lyra| s.close_duplicates()));
 
     let restore_btn = (is_library && !s.hidden_duplicates.is_empty()).then(|| {
         let n = s.hidden_duplicates.count();
@@ -468,22 +465,10 @@ fn entry_row(
     let duration = (tr.duration_ms > 0)
         .then(|| kit::label(theme::fmt_time(tr.duration_ms), theme::NUM, t.text3));
 
-    let (pill_label, pill_icon, pill_fill, pill_border, pill_ink) = if entry.keep {
-        (
-            "Keeping",
-            &icons::CHECK,
-            t.green.alpha(0.16),
-            t.green.alpha(0.45),
-            t.green,
-        )
+    let (pill_label, pill_icon, pill_fill, pill_ink) = if entry.keep {
+        ("Keeping", &icons::CHECK, t.green.alpha(0.16), t.green)
     } else {
-        (
-            "Removing",
-            &icons::CLOSE,
-            t.red.alpha(0.15),
-            t.red.alpha(0.42),
-            t.red,
-        )
+        ("Removing", &icons::CLOSE, t.red.alpha(0.15), t.red)
     };
 
     let mut toggle = row()
@@ -493,9 +478,7 @@ fn entry_row(
         .px(10.0)
         .gap(5.0)
         .center()
-        .radius(13.0)
-        .fill(pill_fill)
-        .border(t.hair, pill_border)
+        .gloss(13.0, pill_fill, t)
         .role("button")
         .label(format!("{pill_label} {}", tr.title))
         .checked(entry.keep)

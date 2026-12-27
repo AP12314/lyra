@@ -64,6 +64,8 @@ const PATHS: [Path; 3] = [
 pub struct Light {
     colours: Arc<[u8]>,
     pub picture: Pixels,
+    /// The picture as it was when the light last came on.
+    pub still: Pixels,
 }
 
 impl Light {
@@ -71,6 +73,7 @@ impl Light {
         Self {
             colours: colours.into(),
             picture: Pixels::new(),
+            still: Pixels::new(),
         }
     }
 
@@ -131,7 +134,7 @@ impl Flow {
 
     /// Keeps `light` moving from now on, until two others came after it.
     pub fn show(&self, light: &Light) {
-        self.mix(light);
+        light.still.set(SIDE, SIDE, self.mix(light));
         let mut shown = self.shown.borrow_mut();
         let known = |l: &Light| Arc::ptr_eq(&l.colours, &light.colours);
         if !shown.iter().flatten().any(known) {
@@ -140,7 +143,7 @@ impl Flow {
         }
     }
 
-    fn mix(&self, light: &Light) {
+    fn mix(&self, light: &Light) -> Vec<u8> {
         let copies = PATHS.map(|p| {
             let there = |speed: f64| (self.phase * speed + p.from).sin() as f32;
             let (sin, cos) = (self.phase * p.spin).sin_cos();
@@ -176,7 +179,8 @@ impl Flow {
             px.extend(colour.map(|c| (c * shade).round() as u8));
             px.push(255);
         }
-        light.picture.set(SIDE, SIDE, px);
+        light.picture.set(SIDE, SIDE, px.clone());
+        px
     }
 }
 
@@ -229,5 +233,9 @@ mod tests {
             }
         }
         assert!(picture() != first);
+        assert!(
+            light.still.rgba() == first,
+            "it does not move behind the cover"
+        );
     }
 }

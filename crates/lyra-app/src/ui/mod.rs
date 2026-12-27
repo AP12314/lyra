@@ -53,7 +53,7 @@ pub fn inspector_width(win_w: f32, sidebar_docked: bool) -> f32 {
         0.45
     };
     (win_w * frac)
-        .clamp(240.0, INSPECTOR_W)
+        .clamp(240.0, INSPECTOR_W.max(win_w * 0.233))
         .min((win_w - INSET * 2.0).max(200.0))
 }
 

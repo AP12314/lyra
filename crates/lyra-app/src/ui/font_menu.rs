@@ -1,5 +1,6 @@
 //! The dropdowns that pick the lyrics and interface fonts.
 
+use crate::ui::kit::Gloss;
 use rune::{Align, El, ScrollSpec, Side, Tx, col, el, row, text};
 
 use crate::app::{Lyra, Page};
@@ -60,9 +61,7 @@ pub fn button(s: &Lyra, menu: FontMenu, w: f32, t: Theme) -> El {
         .px(10.0)
         .gap(8.0)
         .center_y()
-        .radius(8.0)
-        .fill(t.control)
-        .border(t.hair, t.sep)
+        .gloss(16.0, t.control, t)
         .role("button")
         .label(format!("{label}: {name}"))
         .focusable(true)

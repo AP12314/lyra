@@ -5,7 +5,6 @@ use lyra_core::Track;
 use rune::{Color, El, Tx, col, el, row, text, text_input};
 
 use crate::app::Lyra;
-use crate::icons;
 use crate::theme::{self, Theme};
 
 use super::kit::{self, ChildOpt};
@@ -81,15 +80,8 @@ pub fn sheet(_s: &Lyra, editor: &NewPlaylistEditor, win_w: f32, win_h: f32, t: T
         .center_y()
         .child(text("New Playlist").font(theme::H3).color(t.text).grow(1.0))
         .child(
-            kit::icon_btn(
-                "new-playlist-close",
-                &icons::CLOSE,
-                13.5,
-                t.text2,
-                "Close",
-                t,
-            )
-            .on_press(|s: &mut Lyra| s.cancel_new_playlist()),
+            kit::close_btn("new-playlist-close", t)
+                .on_press(|s: &mut Lyra| s.cancel_new_playlist()),
         );
     let create = if blank {
         kit::secondary_btn("new-playlist-create", None, "Create", t)

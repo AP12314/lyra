@@ -1,6 +1,7 @@
 //! Artist page, laid out like the Music app: a wide artwork hero, Top Songs beside
 //! the latest release, then the discography shelves. Empty shelves are omitted.
 
+use crate::ui::kit::Gloss;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -242,7 +243,7 @@ fn hero(s: &Lyra, artist: &Artist, column_w: f32, pad: f32, trail: f32, w: f32, 
     let more_id = Rc::clone(&artist_id);
     let more_btn = kit::icon_btn("artist-more", &icons::MORE, 16.0, Color::WHITE, "More", t)
         .size(34.0, 34.0)
-        .radius(17.0)
+        .gloss(17.0, Color::WHITE.alpha(0.16), kit::over_art(s, t))
         .cursor(Cursor::Pointer)
         .hover(Color::WHITE.alpha(0.14))
         .press(Color::WHITE.alpha(0.22))
@@ -270,9 +271,11 @@ fn hero(s: &Lyra, artist: &Artist, column_w: f32, pad: f32, trail: f32, w: f32, 
                     move |s: &mut Lyra| s.play_artist_top_songs(&play_id, false, Start::Play),
                 ),
             )
-            .child(shuffle_btn(t).on_press(move |s: &mut Lyra| {
-                s.play_artist_top_songs(&shuffle_id, false, Start::Shuffle)
-            }));
+            .child(
+                shuffle_btn(kit::over_art(s, t)).on_press(move |s: &mut Lyra| {
+                    s.play_artist_top_songs(&shuffle_id, false, Start::Shuffle)
+                }),
+            );
     }
     actions = actions.child(more_btn);
 
@@ -312,9 +315,7 @@ fn shuffle_btn(t: Theme) -> El {
         .px(16.0)
         .gap(7.0)
         .center_y()
-        .radius(7.0)
-        .fill(Color::WHITE.alpha(0.16))
-        .border(t.hair, Color::WHITE.alpha(0.28))
+        .gloss(17.0, Color::WHITE.alpha(0.16), t)
         .role("button")
         .label("Shuffle")
         .focusable(true)

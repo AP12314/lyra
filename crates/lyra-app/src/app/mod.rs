@@ -549,6 +549,8 @@ pub struct Lyra {
     pub frame_preview: Option<f32>,
     /// The Breeze window button under the pointer.
     pub caption_hover: Option<crate::ui::caption::CaptionButton>,
+    /// The pointer or the keyboard is in the full-screen player's card.
+    pub fs_card_open: bool,
     /// How far the page has scrolled content up under the top bar, 0 to 1 over its first
     /// points: the window buttons' backdrop follows it (`ui::caption`).
     pub scroll_shade: rune::Live<f32>,
@@ -844,6 +846,7 @@ impl Lyra {
             frame_launch: FrameLaunch::detect(saved.window_frame),
             frame_preview: None,
             caption_hover: None,
+            fs_card_open: false,
             scroll_shade: rune::Live::new(0.0),
             saved,
             prefs_save_at: None,

@@ -11,7 +11,7 @@ use crate::icons;
 use crate::queue::Start;
 use crate::sort::{self, AlbumSort, ArtistSort, PlaylistsSort, PlaylistsViewMode, SongSort};
 use crate::theme::{self, Theme};
-use crate::ui::kit::{self, ChildOpt, ItemRef, button_box, ic};
+use crate::ui::kit::{self, ChildOpt, Gloss, ItemRef, button_box, ic};
 use crate::ui::menu::{self, MenuTarget};
 use crate::ui::pages;
 
@@ -844,10 +844,7 @@ fn playlists_view_toggle(mode: PlaylistsViewMode, t: Theme) -> El {
         .padding(kit::TOOLBAR_SEG_INSET)
         .gap(2.0)
         .center_y()
-        .radius(kit::TOOLBAR_R)
-        .continuous_corners()
-        .fill(t.surface_alt)
-        .border(t.hair, t.sep)
+        .gloss(kit::TOOLBAR_R, t.surface_alt, t)
         .child(seg(
             "playlists-view-grid",
             &icons::VIEW_GRID,

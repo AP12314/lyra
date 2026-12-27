@@ -14,7 +14,7 @@ use crate::queue::Start;
 use crate::smart_playlist::{MatchMode, RuleField, SmartPlaylist, SmartSort};
 use crate::theme::{self, Theme, fmt_total};
 
-use super::kit::{self, ChildOpt, accent_btn, ic, icon_btn, secondary_btn};
+use super::kit::{self, ChildOpt, Gloss, accent_btn, ic, icon_btn, secondary_btn};
 use super::pages;
 
 // ── Smart Playlist Page ──────────────────────────────────────────────────────
@@ -126,10 +126,7 @@ fn smart_hero(
         .py(4.0)
         .gap(6.0)
         .center_y()
-        .radius(8.0)
-        .continuous_corners()
-        .fill(t.control)
-        .border(t.hair, t.sep_subtle)
+        .gloss(13.0, t.control, t)
         .hover(t.hover)
         .press(t.press)
         .motion(theme::SNAP)
@@ -534,9 +531,7 @@ pub fn editor_sheet(s: &Lyra, ed: &SmartPlaylistEditor, win_w: f32, win_h: f32, 
                 .px(10.0)
                 .gap(5.0)
                 .center_y()
-                .radius(7.0)
-                .fill(t.control)
-                .border(t.hair, t.sep)
+                .gloss(14.0, t.control, t)
                 .hover(t.hover)
                 .press(t.press)
                 .role("button")
@@ -630,7 +625,7 @@ pub fn editor_sheet(s: &Lyra, ed: &SmartPlaylistEditor, win_w: f32, win_h: f32, 
                 .child(kit::beta_badge("sp-editor-beta", t)),
         )
         .child(
-            icon_btn("sp-editor-close", &icons::CLOSE, 13.5, t.text2, "Close", t)
+            kit::close_btn("sp-editor-close", t)
                 .on_press(|s: &mut Lyra| s.close_smart_playlist_editor()),
         );
 
@@ -827,19 +822,14 @@ fn limit_section(ed: &SmartPlaylistEditor, field_fill: Color, t: Theme) -> El {
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(7.0)
-        .fill(if ed.limit_enabled {
-            t.accent.alpha(if t.dark { 0.24 } else { 0.14 })
-        } else {
-            t.control
-        })
-        .border(
-            t.hair,
+        .gloss(
+            14.0,
             if ed.limit_enabled {
-                t.accent.alpha(0.6)
+                t.accent.alpha(if t.dark { 0.24 } else { 0.14 })
             } else {
-                t.sep
+                t.control
             },
+            t,
         )
         .hover(t.hover)
         .press(t.press)
@@ -960,9 +950,7 @@ fn segmented_choice(
         .h(28.0)
         .px(10.0)
         .center_y()
-        .radius(7.0)
-        .fill(if active { t.accent } else { t.control })
-        .border(t.hair, if active { t.accent } else { t.sep })
+        .gloss(14.0, if active { t.accent } else { t.control }, t)
         .hover(if active { t.accent } else { t.hover })
         .press(t.press)
         .role("radio")
@@ -991,9 +979,7 @@ fn picker_pill(
         .px(10.0)
         .gap(5.0)
         .center_y()
-        .radius(7.0)
-        .fill(if open { t.glass.sel } else { t.control })
-        .border(t.hair, if open { t.accent.alpha(0.65) } else { t.sep })
+        .gloss(15.0, if open { t.glass.sel } else { t.control }, t)
         .hover(t.hover)
         .press(t.press)
         .role("button")
@@ -1017,9 +1003,7 @@ fn chip_btn(
         .h(26.0)
         .px(9.0)
         .center_y()
-        .radius(6.0)
-        .fill(if active { t.accent } else { t.control })
-        .border(t.hair, if active { t.accent } else { t.sep })
+        .gloss(13.0, if active { t.accent } else { t.control }, t)
         .hover(if active { t.accent } else { t.hover })
         .press(t.press)
         .role("button")

@@ -8,7 +8,7 @@ use crate::app::{AccountUi, Appearance, DrmUi, Load, Lyra, PlaybarStyle, Sidebar
 use crate::icons;
 use crate::theme::{self, Theme};
 use crate::ui::font_menu::{self, FontMenu};
-use crate::ui::kit::{self, ChildOpt, accent_btn, flex_col, rise, secondary_btn};
+use crate::ui::kit::{self, ChildOpt, Gloss, accent_btn, flex_col, rise, secondary_btn};
 
 const CARD_PAD_X: f32 = 18.0;
 
@@ -291,7 +291,7 @@ fn segmented_choice<T: Copy + Eq + Send + Sync + 'static, const N: usize>(
             el().key(format!("{key}-{lbl}"))
                 .size(each, seg_h - pad * 2.0)
                 .center()
-                .radius(6.0)
+                .radius(14.0)
                 .hover(if on { Color::TRANSPARENT } else { t.hover })
                 .role("segment")
                 .label(lbl)
@@ -316,15 +316,13 @@ fn segmented_choice<T: Copy + Eq + Send + Sync + 'static, const N: usize>(
         .role("segmented")
         .size(width, seg_h)
         .padding(pad)
-        .radius(8.0)
-        .fill(t.surface_alt)
-        .border(1.0, t.sep)
+        .gloss(16.0, t.surface_alt, t)
         .motion(theme::SNAP)
         .child(
             el().key(format!("{key}-indicator"))
                 .size(each, seg_h - pad * 2.0)
                 .absolute(pad + idx as f32 * each, pad)
-                .radius(6.0)
+                .radius(14.0)
                 .fill(t.seg_active)
                 .shadow(0.5, 2.0, t.shadow_soft)
                 .motion(theme::SNAP)
@@ -354,7 +352,7 @@ fn segmented_two<T: Copy + Eq + Send + Sync + 'static>(
             el().key(format!("{key}-{suffix}"))
                 .size(each, seg_h - pad * 2.0)
                 .center()
-                .radius(6.0)
+                .radius(14.0)
                 .hover(if on { Color::TRANSPARENT } else { t.hover })
                 .role("segment")
                 .label(lbl)
@@ -376,15 +374,13 @@ fn segmented_two<T: Copy + Eq + Send + Sync + 'static>(
         .role("segmented")
         .size(width, seg_h)
         .padding(pad)
-        .radius(8.0)
-        .fill(t.surface_alt)
-        .border(1.0, t.sep)
+        .gloss(16.0, t.surface_alt, t)
         .motion(theme::SNAP)
         .child(
             el().key(format!("{key}-indicator"))
                 .size(each, seg_h - pad * 2.0)
                 .absolute(pad + idx as f32 * each, pad)
-                .radius(6.0)
+                .radius(14.0)
                 .fill(t.seg_active)
                 .shadow(0.5, 2.0, t.shadow_soft)
                 .motion(theme::SNAP)
@@ -400,9 +396,7 @@ fn compact_secondary_btn(key: &str, title: &str, t: Theme) -> El {
         .px(12.0)
         .center_y()
         .justify_center()
-        .radius(8.0)
-        .fill(t.control)
-        .border(1.0, t.sep)
+        .gloss(16.0, t.control, t)
         .role("button")
         .label(title)
         .focusable(true)
@@ -712,9 +706,7 @@ fn accent_color_section(s: &Lyra, t: Theme) -> El {
                 .px(10.0)
                 .gap(6.0)
                 .center_y()
-                .radius(14.0)
-                .fill(t.control)
-                .border(t.hair, t.sep)
+                .gloss(14.0, t.control, t)
                 .hover(t.hover)
                 .press(t.press)
                 .motion(theme::SNAP)
@@ -980,9 +972,7 @@ fn appearance_card(s: &Lyra, t: Theme) -> El {
             .h(32.0)
             .padding(3.0)
             .gap(2.0)
-            .radius(9.0)
-            .fill(if t.dark { t.surface_alt } else { t.control })
-            .border(t.hair, t.sep)
+            .gloss(16.0, if t.dark { t.surface_alt } else { t.control }, t)
             .role("radiogroup")
             .label("Color mode");
         for (val, label) in mode_opts {
@@ -996,7 +986,7 @@ fn appearance_card(s: &Lyra, t: Theme) -> El {
                 .key(format!("theme-{val:?}"))
                 .grow(1.0)
                 .h_full()
-                .radius(6.5)
+                .radius(13.0)
                 .center()
                 .fill(fill)
                 .hover(if on { Color::TRANSPARENT } else { t.hover })

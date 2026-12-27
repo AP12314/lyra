@@ -7,9 +7,8 @@ use lyra_core::{StreamQuality, Track, format_release_date};
 use rune::{Cursor, El, ScrollSpec, col, el, row, text};
 
 use crate::app::{Lyra, TrackInfoSheet};
-use crate::icons;
 use crate::theme::{self, Theme};
-use crate::ui::kit::{self, ChildOpt, accent_btn, artwork, icon_btn};
+use crate::ui::kit::{self, ChildOpt, accent_btn, artwork};
 
 /// Modal Liquid Glass sheet presenting track details and active stream quality.
 pub fn info_sheet(s: &Lyra, sheet: &TrackInfoSheet, win_w: f32, win_h: f32, t: Theme) -> El {
@@ -100,10 +99,7 @@ pub fn info_sheet(s: &Lyra, sheet: &TrackInfoSheet, win_w: f32, win_h: f32, t: T
         .items_start()
         .child(artwork(s, tr.artwork.as_ref(), 76.0, 76.0, 10.0, t))
         .child(head_meta)
-        .child(
-            icon_btn("info-close", &icons::CLOSE, 13.5, t.text2, "Close", t)
-                .on_press(|s: &mut Lyra| s.close_track_info()),
-        );
+        .child(kit::close_btn("info-close", t).on_press(|s: &mut Lyra| s.close_track_info()));
 
     let mut rows: Vec<(&'static str, Cow<'_, str>, bool)> = Vec::with_capacity(9);
     rows.push(("Title", Cow::Borrowed(&tr.title), false));

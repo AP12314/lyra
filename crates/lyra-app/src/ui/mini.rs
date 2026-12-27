@@ -125,18 +125,17 @@ const PAD: f32 = 14.0;
 const CONTROLS_H: f32 = 136.0;
 
 fn square_view(s: &Lyra, w: f32, h: f32, open: bool, t: Theme) -> El {
-    // White on the cover, whatever the app's own theme.
-    let mut d = Theme::resolve(true, 1.0, s.accent);
-    (d.hair, d.reduced_motion, d.glass.solid) = (t.hair, t.reduced_motion, t.glass.solid);
-    let panel_h = (h - CONTROLS_H).max(0.0);
+    let d = kit::over_art(s, t);
+    let panel_h = (h - CONTROLS_H - TOP_BAR).max(0.0);
     let panel = open.then(|| match s.mini.panel {
         Panel::Queue => el().key("mini-panel-queue").pt(TOP_BAR).child(
             kit::scroll_col("drawer-scroll", 24.0)
-                .h((panel_h - TOP_BAR).max(0.0))
+                .h(panel_h)
                 .child(playing_next_list(s, (w - 24.0).max(160.0), d, true)),
         ),
         _ => el()
             .key("mini-panel-lyrics")
+            .pt(TOP_BAR)
             .pl(LYRICS_X)
             .child(lyrics::big(
                 s,
@@ -159,7 +158,7 @@ fn square_view(s: &Lyra, w: f32, h: f32, open: bool, t: Theme) -> El {
         .child_opt((!open).then(|| melting_cover(s, w, d)))
         .child(pin_fill(el().key("mini-drag")).window_drag())
         .child_opt(panel.map(|p| {
-            p.size(w, panel_h)
+            p.size(w, panel_h + TOP_BAR)
                 .transition(Transition::opacity())
                 .motion(theme::GLIDE)
         }))
@@ -217,16 +216,7 @@ fn square_top_bar(s: &Lyra, t: Theme) -> El {
             b
         }
     };
-    let pill = |key: &str| {
-        row()
-            .key(key)
-            .h(28.0)
-            .px(1.0)
-            .radius(14.0)
-            .center_y()
-            .fill(Color::BLACK.alpha(0.46))
-            .border(t.hair, Color::WHITE.alpha(0.12))
-    };
+    let pill = |key: &str| row().key(key).h(28.0).px(1.0).center_y();
     let panel_btn = |key: &str, i: &'static rune::Icon, target: Panel, title: &str| {
         btn(key, i, 14.0, s.mini.panel == target, title)
             .on_press(move |s: &mut Lyra, tx: &mut rune::Tx| s.toggle_mini_panel(target, tx))
@@ -291,9 +281,9 @@ fn square_top_bar(s: &Lyra, t: Theme) -> El {
         .pin(Some(8.0), Some(8.0), Some(8.0), None)
         .h(28.0)
         .center_y()
-        .child(left)
+        .child(kit::glass(left, 14.0, Tint::Button, t))
         .child(el().grow(1.0).h_full().window_drag())
-        .child(right)
+        .child(kit::glass(right, 14.0, Tint::Button, t))
 }
 
 /// The song, how far it has got and the transport, along the bottom of the window.

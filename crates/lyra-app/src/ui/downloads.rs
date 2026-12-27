@@ -7,7 +7,7 @@ use lyra_core::{
 use rune::{Color, El, col, el, row, text};
 
 use super::{
-    kit::{self, ChildOpt, ic, secondary_btn},
+    kit::{self, ChildOpt, Gloss, ic, secondary_btn},
     pages,
 };
 use crate::{
@@ -136,9 +136,7 @@ fn offline_mode_bar(s: &Lyra, t: Theme) -> El {
         .px(12.0)
         .gap(6.0)
         .center_y()
-        .radius(15.0)
-        .fill(if on { t.accent } else { t.control })
-        .border(t.hair, if on { t.accent } else { t.sep })
+        .gloss(15.0, if on { t.accent } else { t.control }, t)
         .role("switch")
         .label("Offline Mode")
         .checked(on)

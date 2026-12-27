@@ -115,6 +115,41 @@ pub fn glass(e: El, radius: f32, tint: Tint, t: Theme) -> El {
     )
 }
 
+/// The dark theme, for what floats over artwork whatever the app's own theme.
+pub fn over_art(s: &Lyra, t: Theme) -> Theme {
+    let mut d = Theme::resolve(true, 1.0, s.accent);
+    (d.hair, d.reduced_motion, d.glass.solid) = (t.hair, t.reduced_motion, t.glass.solid);
+    d
+}
+
+/// The face of a glass button on glass or on a flat colour. Nothing behind it would show a blur, so it
+/// has none and costs no more than any other box.
+pub trait Gloss {
+    fn gloss(self, radius: f32, fill: Color, t: Theme) -> El;
+}
+
+impl Gloss for El {
+    fn gloss(self, radius: f32, fill: Color, t: Theme) -> El {
+        let g = t.glass;
+        self.radius(radius)
+            .fill(fill)
+            .border_gradient(1.0, g.rim_top, g.rim_bottom)
+            .box_shadow(Shadow {
+                x: 0.0,
+                y: 1.0,
+                blur: 1.0,
+                spread: 0.0,
+                color: g.sheen,
+                inset: true,
+            })
+    }
+}
+
+/// The button that closes a sheet or a side panel.
+pub fn close_btn(key: &str, t: Theme) -> El {
+    icon_btn(key, &icons::CLOSE, 13.5, t.text2, "Close", t).gloss(14.0, t.glass.sel, t)
+}
+
 pub fn glass_btn(key: &str, i: &'static Icon, title: &str, t: Theme) -> El {
     let btn = button_box(key, 34.0, 34.0, 0.0, title)
         .hover_brightness(if t.dark { 1.25 } else { 0.96 })
@@ -273,7 +308,7 @@ pub fn v_sep(h: f32, color: Color, t: Theme) -> El {
 
 pub fn icon_btn(key: &str, i: &'static Icon, size: f32, color: Color, title: &str, t: Theme) -> El {
     let b = (size + 12.0).max(28.0);
-    button_box(key, b, b, 6.0, title)
+    button_box(key, b, b, b / 2.0, title)
         .hover(t.hover)
         .press(t.press)
         .press_scale(0.94)
@@ -304,35 +339,31 @@ fn pill_btn(
     ink: Color,
     hover: Color,
     press: Color,
-    border: Option<(f32, Color)>,
+    t: Theme,
 ) -> El {
-    let mut r = row()
+    row()
         .key(key)
         .h(34.0)
         .px(px)
         .gap(7.0)
         .center_y()
         .justify_center()
-        .radius(7.0)
-        .fill(fill)
+        .gloss(17.0, fill, t)
         .role("button")
         .label(title)
         .focusable(true)
         .hover(hover)
         .press(press)
         .press_scale(0.97)
-        .motion(theme::SNAP);
-    if let Some((bw, bc)) = border {
-        r = r.border(bw, bc);
-    }
-    r.child_opt(i.map(|i| ic(i, 14.0, ink)))
+        .motion(theme::SNAP)
+        .child_opt(i.map(|i| ic(i, 14.0, ink)))
         .child(label(title, theme::BODY_STRONG, ink))
 }
 
 pub const TOOLBAR_H: f32 = 32.0;
-pub const TOOLBAR_R: f32 = 8.0;
+pub const TOOLBAR_R: f32 = TOOLBAR_H / 2.0;
 pub const TOOLBAR_SEG_INSET: f32 = 2.0;
-pub const TOOLBAR_SEG_R: f32 = 6.0;
+pub const TOOLBAR_SEG_R: f32 = TOOLBAR_R - TOOLBAR_SEG_INSET;
 pub const TOOLBAR_GAP: f32 = 8.0;
 
 pub static FAVORITE_STAR: Icon = Icon {
@@ -360,7 +391,7 @@ pub fn accent_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) ->
         Color::WHITE,
         Color::WHITE.alpha(0.10),
         Color::BLACK.alpha(0.12),
-        None,
+        t,
     )
 }
 
@@ -375,23 +406,12 @@ pub fn play_btn(key: &str, t: Theme) -> El {
         t.bg,
         t.bg.alpha(0.10),
         t.bg.alpha(0.18),
-        None,
+        t,
     )
-    .radius(17.0)
 }
 
 pub fn secondary_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) -> El {
-    pill_btn(
-        key,
-        i,
-        title,
-        16.0,
-        t.control,
-        t.text,
-        t.hover,
-        t.press,
-        Some((t.hair, t.sep)),
-    )
+    pill_btn(key, i, title, 16.0, t.control, t.text, t.hover, t.press, t)
 }
 
 /// Unified 32 pt toolbar action button (`Find Duplicates`, etc.): calm surface, 8 pt corners.
@@ -403,10 +423,7 @@ pub fn toolbar_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) -
         .gap(6.0)
         .center_y()
         .justify_center()
-        .radius(TOOLBAR_R)
-        .continuous_corners()
-        .fill(t.surface)
-        .border(t.hair, t.sep)
+        .gloss(TOOLBAR_R, t.control, t)
         .role("button")
         .label(title)
         .focusable(true)
@@ -428,10 +445,7 @@ pub fn toolbar_sort_btn(key: &str, active_label: &str, desc: bool, t: Theme) -> 
         .px(11.0)
         .gap(5.0)
         .center_y()
-        .radius(TOOLBAR_R)
-        .continuous_corners()
-        .fill(t.surface)
-        .border(t.hair, t.sep)
+        .gloss(TOOLBAR_R, t.control, t)
         .role("button")
         .label(format!("Sort By: {active_label}"))
         .focusable(true)
@@ -619,9 +633,7 @@ pub fn toast_capsule(
             .h(22.0)
             .px(9.0)
             .center()
-            .radius(11.0)
-            .fill(t.control)
-            .border(t.hair, t.sep)
+            .gloss(11.0, t.control, t)
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.95)

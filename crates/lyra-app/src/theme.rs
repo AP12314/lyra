@@ -700,7 +700,7 @@ pub fn add_bundled_fonts() {
 
 /// Apple Music sets lyrics in SF Pro, which only Apple may distribute. It is used where the
 /// user installed it. Inter's display cut, bundled as `Lyra Sans`, is the closest open font.
-const LYRICS_SANS_FAMILIES: &str = "SF Pro Display, Lyra Sans, Inter";
+const LYRICS_SANS_FAMILIES: &str = "SF Pro Display, SF Pro, Lyra Sans, Inter";
 const SERIF_FAMILIES: &str = "Lyra Serif, Noto Serif, serif";
 const POETIC_FAMILIES: &str = "Lyra Poetic, Noto Serif, serif";
 const EDITORIAL_FAMILIES: &str = "Lyra Editorial, Noto Serif, serif";
@@ -888,7 +888,7 @@ impl LyricsFont {
 
     /// The font at `size` points, as Sans would look at that size. Fonts with smaller letters
     /// are set larger, so that one lyrics size looks the same in all of them.
-    const fn style(self, size: f32) -> TextStyle {
+    pub const fn style(self, size: f32) -> TextStyle {
         // Scale to match Sans, weight, tracking and line height, the last two in ems.
         let (families, scale, weight, tracking, lh) = match self {
             Self::Sans => (LYRICS_SANS_FAMILIES, 1.0, 700.0, -0.015, 1.32),
@@ -920,16 +920,6 @@ impl LyricsFont {
     /// Style for the live sample lyric line inside Settings → Appearance.
     pub const fn preview_style(self) -> TextStyle {
         self.style(15.5)
-    }
-
-    /// Style for the Lyrics inspector drawer (and MiniPlayer lyrics panel).
-    pub const fn drawer_style(self) -> TextStyle {
-        self.style(18.0)
-    }
-
-    /// Style for full-screen Now Playing lyrics (`compact` for narrow/short windows).
-    pub const fn fullscreen_style(self, compact: bool) -> TextStyle {
-        self.style(if compact { 24.0 } else { 32.0 })
     }
 }
 
@@ -1008,12 +998,9 @@ impl LyricsType {
         self.apply(self.font.preview_style())
     }
 
-    pub fn drawer_style(self) -> TextStyle {
-        self.apply(self.font.drawer_style())
-    }
-
-    pub fn fullscreen_style(self, compact: bool) -> TextStyle {
-        self.apply(self.font.fullscreen_style(compact))
+    /// Lyrics `size` points tall.
+    pub fn style(self, size: f32) -> TextStyle {
+        self.apply(self.font.style(size))
     }
 }
 
@@ -1465,28 +1452,25 @@ mod tests {
             let json = serde_json::to_string(&font).unwrap();
             let back: LyricsFont = serde_json::from_str(&json).unwrap();
             assert_eq!(back, font);
-            assert!(font.drawer_style().line_height > font.drawer_style().size);
-            assert!(font.fullscreen_style(false).line_height > font.fullscreen_style(false).size);
+            assert!(font.style(18.0).line_height > font.style(18.0).size);
+            assert!(font.style(32.0).line_height > font.style(32.0).size);
         }
+        assert_ne!(LyricsFont::Sans.style(18.0), LyricsFont::Serif.style(18.0));
         assert_ne!(
-            LyricsFont::Sans.drawer_style(),
-            LyricsFont::Serif.drawer_style()
+            LyricsFont::Serif.style(18.0),
+            LyricsFont::Italic.style(18.0)
         );
         assert_ne!(
-            LyricsFont::Serif.drawer_style(),
-            LyricsFont::Italic.drawer_style()
+            LyricsFont::Rounded.style(18.0),
+            LyricsFont::Mono.style(18.0)
         );
         assert_ne!(
-            LyricsFont::Rounded.drawer_style(),
-            LyricsFont::Mono.drawer_style()
+            LyricsFont::Editorial.style(18.0),
+            LyricsFont::Display.style(18.0)
         );
         assert_ne!(
-            LyricsFont::Editorial.drawer_style(),
-            LyricsFont::Display.drawer_style()
-        );
-        assert_ne!(
-            LyricsFont::Script.drawer_style(),
-            LyricsFont::Italic.drawer_style()
+            LyricsFont::Script.style(18.0),
+            LyricsFont::Italic.style(18.0)
         );
 
         let custom = LyricsFont::custom("  EB   Garamond ").unwrap();
@@ -1507,15 +1491,15 @@ mod tests {
                 font,
                 ..Default::default()
             };
-            assert_eq!(base.drawer_style(), font.drawer_style());
-            assert_eq!(base.fullscreen_style(false), font.fullscreen_style(false));
+            assert_eq!(base.style(18.0), font.style(18.0));
+            assert_eq!(base.style(32.0), font.style(32.0));
             let big = LyricsType {
                 size: LyricsSize::Larger,
                 ..base
             };
-            assert!(big.drawer_style().size > base.drawer_style().size);
-            assert!(big.drawer_style().line_height > big.drawer_style().size);
-            let weight = |weight| LyricsType { weight, ..base }.drawer_style().weight;
+            assert!(big.style(18.0).size > base.style(18.0).size);
+            assert!(big.style(18.0).line_height > big.style(18.0).size);
+            let weight = |weight| LyricsType { weight, ..base }.style(18.0).weight;
             assert!(weight(LyricsWeight::Light) < weight(LyricsWeight::Default));
             assert!(weight(LyricsWeight::Default) < weight(LyricsWeight::Bold));
             assert!(weight(LyricsWeight::Bold) <= 900.0);
@@ -1533,9 +1517,7 @@ mod tests {
                 weight,
                 ..Default::default()
             };
-            let [_, _, w, h] = rune::text::ink(text, ty.fullscreen_style(false))
-                .unwrap()
-                .bounds;
+            let [_, _, w, h] = rune::text::ink(text, ty.style(32.0)).unwrap().bounds;
             [w, h]
         };
         let [_, sans] = ink(LyricsFont::Sans, LyricsWeight::Default, "x");
