@@ -187,8 +187,21 @@ pub enum Command {
         track_ids: Vec<String>,
         start: usize,
     },
+    /// Go to the last of these songs, which `QueueJson` gave from the current one up to it
+    /// (`org.lyra.Control.PlayQueueItem`).
+    PlayQueueItem(Vec<String>),
     Raise,
     Quit,
+}
+
+/// Where the last of the `shown` songs is in `queue` now. Both begin with the current song, so
+/// what was shown moves up while the music plays. The songs before it tell a song that is in the
+/// queue twice apart. `None` once it has played, or if the queue is another one.
+pub fn find_queue_item(queue: &[&str], shown: &[&str]) -> Option<usize> {
+    (0..shown.len())
+        .map(|played| &shown[played..])
+        .find(|rest| queue.starts_with(rest))
+        .map(|rest| rest.len() - 1)
 }
 
 /// Validates and trims `org.lyra.Control.PlayTracks` arguments.
@@ -975,6 +988,16 @@ mod tests {
                 start: 1,
             }
         );
+
+        let find = crate::find_queue_item;
+        assert_eq!(find(&["a", "b", "x"], &["a", "b", "x"]), Some(2));
+        assert_eq!(find(&["b", "x", "y", "x"], &["a", "b", "x"]), Some(1));
+        assert_eq!(
+            find(&["x", "y", "x"], &["a", "b", "x"]),
+            Some(0),
+            "the first x"
+        );
+        assert_eq!(find(&["y", "x"], &["a", "b", "x"]), None, "already played");
 
         assert!(crate::validate_play_tracks(&[], 0).is_err());
         assert!(crate::validate_play_tracks(&["123".into(), "   ".into()], 0).is_err());

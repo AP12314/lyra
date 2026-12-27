@@ -336,6 +336,10 @@ impl LyraControl {
         Ok(())
     }
 
+    fn play_queue_item(&self, shown: Vec<String>) {
+        (self.on_command)(Command::PlayQueueItem(shown));
+    }
+
     fn set_volume(&self, volume: f64) -> zbus::fdo::Result<()> {
         if !volume.is_finite() {
             return Err(zbus::fdo::Error::InvalidArgs(
