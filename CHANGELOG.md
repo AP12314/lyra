@@ -24,6 +24,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - In a wide window, full-screen Now Playing gives the cover the left half and the lyrics the right one. The controls come out under the song while the pointer or the keyboard is there.
 - Lyrics lines that need several rows light up as one, in rows of about the same length.
 - Buttons have a rounder, glass-like face.
+- The sidebar, the playback bar and the side panels sit closer to the window's edge and have one even line around them.
 - The MiniPlayer opens at 360×375, or 360×690 with lyrics or the queue, can be up to 550 wide with lyrics, and gives a maximized window back maximized.
 - On Linux desktops other than KDE Plasma, Lyra draws the window buttons as three lights at the left. Nothing changes on KDE, on Windows or with your desktop's own title bar.
 - Album and playlist pages have a new header, sidebar rows say what each item is, and favourites are a star.

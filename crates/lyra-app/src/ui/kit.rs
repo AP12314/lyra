@@ -20,6 +20,7 @@ use crate::icons;
 use crate::queue::Start;
 pub use crate::theme::color_bits;
 use crate::theme::{self, Theme};
+use crate::ui::PANEL_R;
 use crate::ui::menu::{self, MenuTarget};
 
 pub trait ChildOpt {
@@ -85,9 +86,15 @@ pub fn glass(e: El, radius: f32, tint: Tint, t: Theme) -> El {
         (false, Tint::Button) => g.button,
     };
     let lift = if tint == Tint::Button { 0.6 } else { 1.0 };
+    // The panels along the window's edge follow its corner: a plain arc with one even line.
+    let (e, rim_top, rim_bottom, sheen) = if radius == PANEL_R {
+        let line = Color::WHITE.alpha(if t.dark { 0.06 } else { 0.92 });
+        (e, line, line, Color::TRANSPARENT)
+    } else {
+        (e.continuous_corners(), g.rim_top, g.rim_bottom, g.sheen)
+    };
     let e = e
         .radius(radius)
-        .continuous_corners()
         .box_shadow(Shadow::core_animation(0.0, 0.5, 1.0, g.contact))
         .box_shadow(Shadow::core_animation(
             0.0,
@@ -100,10 +107,10 @@ pub fn glass(e: El, radius: f32, tint: Tint, t: Theme) -> El {
             y: 1.0,
             blur: 1.0,
             spread: 0.0,
-            color: g.sheen,
+            color: sheen,
             inset: true,
         })
-        .border_gradient(1.0, g.rim_top, g.rim_bottom)
+        .border_gradient(1.0, rim_top, rim_bottom)
         .fill(fill);
     if g.solid {
         return e;

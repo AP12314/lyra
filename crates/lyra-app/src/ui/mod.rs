@@ -38,7 +38,7 @@ use crate::theme::{self, Theme};
 use kit::{ChildOpt, Tint, button_box, glass, glass_btn, ic, icon_btn, pin_fill};
 
 pub const SIDEBAR_W: f32 = 228.0;
-pub const INSET: f32 = 10.0;
+pub const INSET: f32 = 6.0;
 pub const TOP: f32 = 52.0;
 pub const BAR_H: f32 = 60.0;
 pub const PANEL_R: f32 = 18.0;
