@@ -38,6 +38,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Turning Offline Mode on stops a running download. It used to go on using the network.
 - Trying an interrupted playlist download again no longer downloads finished songs a second time after the playlist was changed.
 - Messages about playback and downloads no longer begin with "engine:".
+- A song goes on when the network is away for a while, as long as enough of it has arrived. Before, a few seconds without a network could stop it a minute later.
+- Lyra can change the quality again after a long pause, when the address of the song has expired.
+- If the Apple Music session can't start, for example because another Lyra is using it, Lyra tries again when you play a song and tells you the reason. Before, it asked you to sign in until you restarted it.
+- When a song can't be played, Lyra says why and goes on with the next one. Without a connection it stays where it is.
+- A song whose download is damaged is streamed when you are online.
+- Songs play on networks that only have IPv6.
+- On Windows, a song goes on after the PC was asleep instead of failing with "no progress".
 
 ## [0.7.2] - 2026-12-27
 
